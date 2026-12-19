@@ -1,11 +1,11 @@
 -- fatality.wtf | Intro & Loader (Monochrome Native UI + Dynamic Target Detection)
 
-if type(getgenv) ~= "function" or type(loadstring) ~= "function" then
-    warn("[fatality.wtf] Executor is missing getgenv/loadstring.")
+if type(loadstring) ~= "function" then
+    warn("[fatality.wtf] Executor is missing loadstring.")
     return
 end
 
-local env = getgenv()
+local env = (type(getgenv) == "function" and getgenv()) or _G
 if env.FatalityWtf_IntroCleanup then
     pcall(env.FatalityWtf_IntroCleanup)
 end
@@ -49,15 +49,23 @@ local SUPPORTED_GAME_SPECS = {
     },
 }
 
-local targetUrl = env.FatalityWtf_LoadUrl
+local gFallback = (type(_G) == "table") and _G or env
+local targetUrl = env.FatalityWtf_LoadUrl or gFallback.FatalityWtf_LoadUrl
     or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
-local explicitMode = env.FatalityWtf_Mode
-local explicitGameName = env.FatalityWtf_GameName
-local onLoadCallback = (type(env.FatalityWtf_OnLoadCallback) == "function") and env.FatalityWtf_OnLoadCallback or nil
+local explicitMode = env.FatalityWtf_Mode or gFallback.FatalityWtf_Mode
+local explicitGameName = env.FatalityWtf_GameName or gFallback.FatalityWtf_GameName
+local cb = env.FatalityWtf_OnLoadCallback or gFallback.FatalityWtf_OnLoadCallback
+local onLoadCallback = (type(cb) == "function") and cb or nil
 env.FatalityWtf_Mode = nil
 env.FatalityWtf_GameName = nil
 env.FatalityWtf_LoadUrl = nil
 env.FatalityWtf_OnLoadCallback = nil
+if gFallback ~= env then
+    gFallback.FatalityWtf_Mode = nil
+    gFallback.FatalityWtf_GameName = nil
+    gFallback.FatalityWtf_LoadUrl = nil
+    gFallback.FatalityWtf_OnLoadCallback = nil
+end
 
 local function detectMode(urlStr)
     if type(explicitMode) == "string" then
@@ -484,6 +492,7 @@ infoVal2.TextTruncate = Enum.TextTruncate.AtEnd
 
 local targetGradient = nil
 if INTRO_MODE == "universal" then
+    infoVal2.TextTruncate = Enum.TextTruncate.None
     infoVal2.Text = "Universal"
     infoVal2.Size = UDim2.fromOffset(0, 18)
     infoVal2.AutomaticSize = Enum.AutomaticSize.X
@@ -912,9 +921,18 @@ local function morphAndLoad()
     local shouldRun = (INTRO_MODE ~= "game") or IS_TARGET_SUPPORTED
     if shouldRun and not onLoadCallback then
         task.spawn(function()
+            local fetchUrl = CONFIG.TargetUrl
+            if string.find(fetchUrl, "raw.githubusercontent.com", 1, true) and not string.find(fetchUrl, "?", 1, true) then
+                fetchUrl = fetchUrl .. "?t=" .. tostring(os.time())
+            end
             local ok, res = pcall(function()
-                return game:HttpGet(CONFIG.TargetUrl)
+                return game:HttpGet(fetchUrl)
             end)
+            if (not ok or type(res) ~= "string" or #res == 0) and fetchUrl ~= CONFIG.TargetUrl then
+                ok, res = pcall(function()
+                    return game:HttpGet(CONFIG.TargetUrl)
+                end)
+            end
             if ok then
                 src = res
             else
@@ -940,8 +958,8 @@ local function morphAndLoad()
     introLayer.Visible = false
 
     -- Smoothly morph card into 557x254 loader frame
-    local grow = tween(card, 0.36, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
-    grow.Completed:Wait()
+    tween(card, 0.36, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+    task.wait(0.37)
     if not alive then return end
 
     -- Reveal monochrome loader layer
@@ -1074,7 +1092,7 @@ local function morphAndLoad()
 
     -- Drop DisplayOrder immediately so spawned UI renders ON TOP,
     -- run chunk asynchronously, and cap teardown at 0.55s max (no 100% hang).
-    screenGui.DisplayOrder = 1
+    screenGui.DisplayOrder = 0
 
     local handed = false
     local function watchParent(p)

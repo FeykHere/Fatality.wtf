@@ -16944,15 +16944,28 @@ end)
 end
 
 local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
-if __fEnv.FatalityWtf_BypassIntroOnce then
+if __fEnv.FatalityWtf_BypassIntroOnce or (type(_G) == "table" and _G.FatalityWtf_BypassIntroOnce) then
     __fEnv.FatalityWtf_BypassIntroOnce = nil
+    if type(_G) == "table" then _G.FatalityWtf_BypassIntroOnce = nil end
     __FatalityRunScriptBody()
 else
     __fEnv.FatalityWtf_Mode = "game"
     __fEnv.FatalityWtf_GameName = "Basketball Duels"
     __fEnv.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    if type(_G) == "table" and _G ~= __fEnv then
+        _G.FatalityWtf_Mode = "game"
+    _G.FatalityWtf_GameName = "Basketball Duels"
+        _G.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    end
+    local __introBase = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"
     local __okI, __introFn = pcall(function()
-        return loadstring(game:HttpGet("https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"))
+        local okGet, body = pcall(function()
+            return game:HttpGet(__introBase .. "?t=" .. tostring(os.time()))
+        end)
+        if not okGet or type(body) ~= "string" or #body < 100 then
+            body = game:HttpGet(__introBase)
+        end
+        return loadstring(body)
     end)
     if __okI and type(__introFn) == "function" then
         local __okR, __errR = pcall(__introFn)

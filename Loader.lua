@@ -439,9 +439,18 @@ local function __CoreXYZ_RunGateway()
 				if type(url) ~= "string" or url == "" then
 					return nil
 				end
+				local reqUrl = url
+				if string.find(url, "raw.githubusercontent.com", 1, true) and not string.find(url, "?", 1, true) then
+					reqUrl = url .. "?t=" .. fToString(fOsTime())
+				end
 				local okGet, body = pcall(function()
-					return game:HttpGet(url)
+					return game:HttpGet(reqUrl)
 				end)
+				if (not okGet or not isValidPayload(body)) and reqUrl ~= url then
+					okGet, body = pcall(function()
+						return game:HttpGet(url)
+					end)
+				end
 				if okGet and isValidPayload(body) then
 					return body
 				end
@@ -1911,14 +1920,26 @@ end
 end
 
 local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
-if __fEnv.FatalityWtf_BypassIntroOnce or type(__fEnv.__CoreXYZ_IndividualGameSpec) == "table" or __fEnv.__CoreXYZ_InPreInit == true then
+if __fEnv.FatalityWtf_BypassIntroOnce or (type(_G) == "table" and _G.FatalityWtf_BypassIntroOnce) or type(__fEnv.__CoreXYZ_IndividualGameSpec) == "table" or __fEnv.__CoreXYZ_InPreInit == true then
 	__fEnv.FatalityWtf_BypassIntroOnce = nil
+	if type(_G) == "table" then _G.FatalityWtf_BypassIntroOnce = nil end
 	__FatalityRunLoaderBody()
 else
 	__fEnv.FatalityWtf_Mode = "loader"
 	__fEnv.FatalityWtf_OnLoadCallback = __FatalityRunLoaderBody
+	if type(_G) == "table" and _G ~= __fEnv then
+		_G.FatalityWtf_Mode = "loader"
+		_G.FatalityWtf_OnLoadCallback = __FatalityRunLoaderBody
+	end
+	local __introBase = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"
 	local __okI, __introFn = pcall(function()
-		return loadstring(game:HttpGet("https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"))
+		local okGet, body = pcall(function()
+			return game:HttpGet(__introBase .. "?t=" .. tostring(os.time()))
+		end)
+		if not okGet or type(body) ~= "string" or #body < 100 then
+			body = game:HttpGet(__introBase)
+		end
+		return loadstring(body)
 	end)
 	if __okI and type(__introFn) == "function" then
 		local __okR, __errR = pcall(__introFn)

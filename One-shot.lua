@@ -10550,7 +10550,7 @@ end)()
         end)
         for _, attr in ipairs({ "currentWeapon", "currentWeaponServer", "usingKnife", "deployed" }) do
             pcall(function()
-                char:State.trackConnection(GetAttributeChangedSignal(attr):Connect(function()
+                State.trackConnection(char:GetAttributeChangedSignal(attr):Connect(function()
                     task.defer(function()
                         applyAllOneShotSkins(true)
                         applyOneShotSelfChams()
@@ -10564,7 +10564,7 @@ end)()
         end
         for _, shotAttr in ipairs({ "lastShotPrimary", "lastShotSecondary" }) do
             pcall(function()
-                char:State.trackConnection(GetAttributeChangedSignal(shotAttr):Connect(function()
+                State.trackConnection(char:GetAttributeChangedSignal(shotAttr):Connect(function()
                     local val = tonumber(char:GetAttribute(shotAttr)) or 0
                     if val > 0 then
                         onLocalWeaponFired()
@@ -10666,7 +10666,7 @@ end)()
                     if folder.Name ~= (LocalPlayer and LocalPlayer.Name) and not hookedGameValueFolders[folder] then
                         hookedGameValueFolders[folder] = true
                         local lastDeaths = tonumber(folder:GetAttribute("deaths")) or 0
-                        folder:State.trackConnection(GetAttributeChangedSignal("deaths"):Connect(function()
+                        State.trackConnection(folder:GetAttributeChangedSignal("deaths"):Connect(function()
                             local newDeaths = tonumber(folder:GetAttribute("deaths")) or 0
                             if newDeaths > lastDeaths then
                                 lastDeaths = newDeaths
@@ -14513,15 +14513,28 @@ end)
 end
 
 local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
-if __fEnv.FatalityWtf_BypassIntroOnce then
+if __fEnv.FatalityWtf_BypassIntroOnce or (type(_G) == "table" and _G.FatalityWtf_BypassIntroOnce) then
     __fEnv.FatalityWtf_BypassIntroOnce = nil
+    if type(_G) == "table" then _G.FatalityWtf_BypassIntroOnce = nil end
     __FatalityRunScriptBody()
 else
     __fEnv.FatalityWtf_Mode = "game"
     __fEnv.FatalityWtf_GameName = "One Shot"
     __fEnv.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    if type(_G) == "table" and _G ~= __fEnv then
+        _G.FatalityWtf_Mode = "game"
+    _G.FatalityWtf_GameName = "One Shot"
+        _G.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    end
+    local __introBase = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"
     local __okI, __introFn = pcall(function()
-        return loadstring(game:HttpGet("https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"))
+        local okGet, body = pcall(function()
+            return game:HttpGet(__introBase .. "?t=" .. tostring(os.time()))
+        end)
+        if not okGet or type(body) ~= "string" or #body < 100 then
+            body = game:HttpGet(__introBase)
+        end
+        return loadstring(body)
     end)
     if __okI and type(__introFn) == "function" then
         local __okR, __errR = pcall(__introFn)

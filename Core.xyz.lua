@@ -12550,6 +12550,7 @@ local function applyKorblox(state)
     end
 end
 
+do
 -- Verified Rare Roblox Limiteds Catalog (No Korblox / No Headless)
 local LIMITED_OPTIONS = {
     "None",
@@ -13063,7 +13064,7 @@ local function stealAvatarFromInput(rawInput, silentNotify)
         applyDescriptionNoAnimations(char, hum, desc)
 
         if ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
-            applyLimitedSelection(ConfigState.SelectedLimited)
+            if State.applyLimitedSelection then State.applyLimitedSelection(ConfigState.SelectedLimited) end
         end
         if ConfigState.Headless then applyHeadless(true) end
         if ConfigState.Korblox then applyKorblox(true) end
@@ -13124,6 +13125,12 @@ local function resetOriginalAvatar(silentNotify)
     if not silentNotify then
         notify("Fatality.wtf | Avatar", "Original avatar restored.", 3)
     end
+end
+State.LIMITED_OPTIONS = LIMITED_OPTIONS
+State.clearAppliedLimiteds = clearAppliedLimiteds
+State.applyLimitedSelection = applyLimitedSelection
+State.stealAvatarFromInput = stealAvatarFromInput
+State.resetOriginalAvatar = resetOriginalAvatar
 end
 
 local function applyInstantInteract(state)
@@ -15635,14 +15642,14 @@ end)()
         createButton(AvatarBox, "Steal Outfit", function()
             local query = (avatarUserBox and avatarUserBox.Text) or State.avatarTargetInput or ""
             State.avatarTargetInput = query
-            stealAvatarFromInput(query, false)
+            if State.stealAvatarFromInput then State.stealAvatarFromInput(query, false) end
         end)
         createButton(AvatarBox, "Reset Original Avatar", function()
-            resetOriginalAvatar(false)
+            if State.resetOriginalAvatar then State.resetOriginalAvatar(false) end
         end)
-        createDropdown(AvatarBox, "Limiteds", LIMITED_OPTIONS, ConfigState.SelectedLimited or "None", function(opt)
+        createDropdown(AvatarBox, "Limiteds", State.LIMITED_OPTIONS or { "None" }, ConfigState.SelectedLimited or "None", function(opt)
             ConfigState.SelectedLimited = opt
-            applyLimitedSelection(opt)
+            if State.applyLimitedSelection then State.applyLimitedSelection(opt) end
         end)
     end
 
@@ -20479,8 +20486,8 @@ end)()
         pcall(restoreNoClipCollisions)
         pcall(restoreAntiFlingCollisions)
         ConfigState.SelectedLimited = "None"
-        pcall(clearAppliedLimiteds)
-        pcall(resetOriginalAvatar, true)
+        if State.clearAppliedLimiteds then pcall(State.clearAppliedLimiteds) end
+        if State.resetOriginalAvatar then pcall(State.resetOriginalAvatar, true) end
         pcall(applyHeadless, false)
         pcall(applyKorblox, false)
         pcall(setFreecamEnabled, false)
@@ -20785,7 +20792,7 @@ State.trackConnection(LocalPlayer.CharacterAdded:Connect(function(character)
     end
     if State.stolenOutfitUserId then
         task.delay(0.45, function()
-            stealAvatarFromInput(tostring(State.stolenOutfitUserId), true)
+            if State.stealAvatarFromInput then State.stealAvatarFromInput(tostring(State.stolenOutfitUserId), true) end
         end)
     elseif ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
         task.delay(0.45, function()
@@ -21773,14 +21780,26 @@ end)
 end
 
 local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
-if __fEnv.FatalityWtf_BypassIntroOnce then
+if __fEnv.FatalityWtf_BypassIntroOnce or (type(_G) == "table" and _G.FatalityWtf_BypassIntroOnce) then
     __fEnv.FatalityWtf_BypassIntroOnce = nil
+    if type(_G) == "table" then _G.FatalityWtf_BypassIntroOnce = nil end
     __FatalityRunScriptBody()
 else
     __fEnv.FatalityWtf_Mode = "universal"
     __fEnv.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    if type(_G) == "table" and _G ~= __fEnv then
+        _G.FatalityWtf_Mode = "universal"
+        _G.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    end
+    local __introBase = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"
     local __okI, __introFn = pcall(function()
-        return loadstring(game:HttpGet("https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"))
+        local okGet, body = pcall(function()
+            return game:HttpGet(__introBase .. "?t=" .. tostring(os.time()))
+        end)
+        if not okGet or type(body) ~= "string" or #body < 100 then
+            body = game:HttpGet(__introBase)
+        end
+        return loadstring(body)
     end)
     if __okI and type(__introFn) == "function" then
         local __okR, __errR = pcall(__introFn)
