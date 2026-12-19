@@ -16,29 +16,22 @@ local function __CoreXYZ_RunGateway()
 			[9294074907] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			[9541068758] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			-- Basketball Duels
-			[10773229738] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			[9626795484] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			-- 99 Nights in the Forest
-			[7326934954] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/99-nights-in-the-forest.lua",
+			[10773229738] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
+			[9626795484] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
 			-- Backseat Rally
 			[10769543742] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
 			[10770979864] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
 			-- Ragdoll Soccer
 			[10770730129] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			[9007358025] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
-			-- Road to Area 51
-			[10776816185] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
-			[10781499989] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
 		},
 		SupportedPlaces = {
 			-- One Shot
 			[90568084448279] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			[104900348522567] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			-- Basketball Duels
-			[134954408729617] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			[115110570222234] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			-- 99 Nights in the Forest
-			[126509999114328] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/99-nights-in-the-forest.lua",
+			[134954408729617] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
+			[115110570222234] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
 			-- Backseat Rally
 			[94278659624110] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
 			[117383636642860] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
@@ -46,9 +39,6 @@ local function __CoreXYZ_RunGateway()
 			-- Ragdoll Soccer
 			[106931373443671] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			[109403287598520] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
-			-- Road to Area 51
-			[115862955981341] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
-			[92301287411308] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
 		},
 		FallbackUrls = {
 			[9294074907] = "https://pastefy.app/8H3y5w4k/raw",
@@ -59,8 +49,6 @@ local function __CoreXYZ_RunGateway()
 			[9626795484] = "https://pastefy.app/spuFb3EG/raw",
 			[134954408729617] = "https://pastefy.app/spuFb3EG/raw",
 			[115110570222234] = "https://pastefy.app/spuFb3EG/raw",
-			[7326934954] = "https://pastefy.app/BaUA6Yt0/raw",
-			[126509999114328] = "https://pastefy.app/BaUA6Yt0/raw",
 			[10769543742] = "https://pastefy.app/yZLrJIIf/raw",
 			[10770979864] = "https://pastefy.app/yZLrJIIf/raw",
 			[94278659624110] = "https://pastefy.app/yZLrJIIf/raw",
@@ -70,10 +58,6 @@ local function __CoreXYZ_RunGateway()
 			[9007358025] = "https://pastefy.app/lln89Khn/raw",
 			[106931373443671] = "https://pastefy.app/lln89Khn/raw",
 			[109403287598520] = "https://pastefy.app/lln89Khn/raw",
-			[10776816185] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[10781499989] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[115862955981341] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[92301287411308] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
 		},
 	}
 
@@ -983,15 +967,6 @@ local function __CoreXYZ_RunGateway()
 		targetScriptUrl = CONFIG.SupportedGames[gid] or CONFIG.SupportedPlaces[pid]
 		if not targetScriptUrl then
 			pcall(function()
-				local rs = game:GetService("ReplicatedStorage")
-				if rs and rs:FindFirstChild("Road51") then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua"
-					return
-				end
-			end)
-		end
-		if not targetScriptUrl then
-			pcall(function()
 				local info = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
 				local pName = string.lower(tostring((info and info.Name) or game.Name or ""))
 				if string.find(pName, "ragdoll soccer", 1, true) then
@@ -999,13 +974,9 @@ local function __CoreXYZ_RunGateway()
 				elseif string.find(pName, "backseat rally", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua"
 				elseif string.find(pName, "basketball duels", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua"
+					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua"
 				elseif string.find(pName, "one shot", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua"
-				elseif string.find(pName, "99 nights", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/99-nights-in-the-forest.lua"
-				elseif string.find(pName, "road to area 51", 1, true) or string.find(pName, "road51", 1, true) or string.find(pName, "ra51", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua"
 				end
 			end)
 		end

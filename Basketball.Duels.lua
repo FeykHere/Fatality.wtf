@@ -11715,16 +11715,20 @@ local BD = {
         end
 
         -- DEFENCE FEATURES
-        -- Auto Block + Ignore Pump Fakes (All-Defense First Team closeout & swat timing)
-        local blockCd = isMaxAutoPlay and 0.16 or 0.35
+        -- Auto Block + True Pump-Fake Immunity (Waits for genuine airborne/post-ground shot commitment)
+        local blockCd = isMaxAutoPlay and 0.16 or 0.32
         if (BD.AutoBlock or isMaxAutoPlay) and enemyHandler and enemyHandler.gather and (now - BD.LastAutoBlockAt) >= blockCd then
             local bRad = (IsoConfig and IsoConfig.play and IsoConfig.play.bRad) or 5.2
-            local contestMargin = isMaxAutoPlay and 1.45 or 0.6
+            local contestMargin = isMaxAutoPlay and 1.55 or 0.75
             if enemyHandlerDist <= bRad + contestMargin then
                 local isFake = (enemyHandler.fake or 0) > 0
                 local gatherT = enemyHandler.gather.t or 0
                 local groundT = enemyHandler.gather.ground or 0.18
-                local readyToContest = (not (BD.IgnorePumpFakes or isMaxAutoPlay)) or (not isFake and gatherT >= math.max(0.04, groundT * 0.45))
+                local isAirborne = ((enemyHandler.z or 0) > 0.08) or ((enemyHandler.vz or 0) > 0.25)
+                local fin = enemyHandler.gather.fin or enemyHandler.gather.kind
+                local isRimFinisher = (fin == "dunk" or fin == "layup" or fin == "euro" or fin == "float")
+                local committedShot = isAirborne or (gatherT >= (groundT + 0.028)) or (isRimFinisher and gatherT >= math.max(0.06, groundT * 0.65))
+                local readyToContest = (not (BD.IgnorePumpFakes or isMaxAutoPlay)) or (not isFake and committedShot)
                 if readyToContest then
                     BD.LastAutoBlockAt = now
                     queueAction({ t = "jump" })
@@ -11779,25 +11783,27 @@ local BD = {
             end
         end
 
-        -- Auto Guard (Follows & mirrors opponent ball handler between them and the hoop)
+        -- Auto Guard (Tight on-ball lockdown clamps between handler and hoop)
         if BD.AutoGuard and not myTeamHasBall and not reboundClaimedMove then
             local targetEnemy = enemyHandler or nearestEnemy
             if targetEnemy and targetEnemy.x and targetEnemy.y and me.x and me.y then
                 local hx = (IsoConfig and IsoConfig.HOOP and IsoConfig.HOOP.x) or 25
                 local hy = (IsoConfig and IsoConfig.HOOP and IsoConfig.HOOP.y) or 5.25
-                local toHoopX = hx - targetEnemy.x
-                local toHoopY = hy - targetEnemy.y
-                local toHoopLen = math.sqrt(toHoopX * toHoopX + toHoopY * toHoopY)
-                local cushion = 3.2
-                local guardX = targetEnemy.x + (toHoopLen > 0.1 and (toHoopX / toHoopLen) * cushion or 0) + (targetEnemy.vx or 0) * 0.14
-                local guardY = targetEnemy.y + (toHoopLen > 0.1 and (toHoopY / toHoopLen) * cushion or 0) + (targetEnemy.vy or 0) * 0.14
+                local predX = targetEnemy.x + (targetEnemy.vx or 0) * 0.17
+                local predY = targetEnemy.y + (targetEnemy.vy or 0) * 0.17
+                local toHoopX = hx - predX
+                local toHoopY = hy - predY
+                local toHoopLen = math.max(math.sqrt(toHoopX * toHoopX + toHoopY * toHoopY), 0.1)
+                local cushion = targetEnemy.gather and 1.35 or ((toHoopLen <= 25.5) and 1.85 or 2.25)
+                local guardX = predX + (toHoopX / toHoopLen) * cushion
+                local guardY = predY + (toHoopY / toHoopLen) * cushion
                 local dx = guardX - me.x
                 local dy = guardY - me.y
                 local dist = math.sqrt(dx * dx + dy * dy)
-                if dist > 0.35 then
+                if dist > 0.22 then
                     OverrideMoveX = dx / dist
                     OverrideMoveY = dy / dist
-                    if dist > 2.2 and (targetEnemy.move ~= nil) and (me.slideCd or 0) <= 0 and (me.moveCd or 0) <= 0 then
+                    if dist > 1.65 and (targetEnemy.move ~= nil or dist > 2.6) and (me.slideCd or 0) <= 0 and (me.moveCd or 0) <= 0 then
                         queueAction({ t = "slide", dx = OverrideMoveX, dy = OverrideMoveY })
                     end
                 else
@@ -12220,15 +12226,19 @@ local BD = {
             end
 
             --------------------------------------------------------------------
-            -- 3. ALL-DEFENSE FIRST TEAM LOCKDOWN CLAMPS (KOBE BRYANT DEFENSE)
+            -- 3. ALL-DEFENSE FIRST TEAM LOCKDOWN CLAMPS (ELITE KOBE BRYANT DEFENSE)
+            -- Zero pump-fake bites, tight contest smothering, drive-lane cutoffs & rim help
             --------------------------------------------------------------------
             local guardTarget = enemyBallHandler or nearestDef
             if enemyBallHandler and #teammates > 0 and #enemies > 1 then
                 local myToHandler = dist2D(myX, myY, enemyBallHandler.x, enemyBallHandler.y)
+                local handlerToHoop = getHoopDist(enemyBallHandler.x, enemyBallHandler.y)
                 local mateGlued = false
                 for _, tm in ipairs(teammates) do
                     local tmToHandler = dist2D(tm.p.x, tm.p.y, enemyBallHandler.x, enemyBallHandler.y)
-                    if tmToHandler <= 2.5 and (tmToHandler + 4.0) < myToHandler then
+                    local tmToHoop = getHoopDist(tm.p.x, tm.p.y)
+                    -- Only switch off ball handler if teammate is genuinely between handler and hoop!
+                    if tmToHandler <= 2.3 and tmToHoop <= handlerToHoop + 0.8 and (tmToHandler + 3.5) < myToHandler then
                         mateGlued = true
                         break
                     end
@@ -12253,37 +12263,86 @@ local BD = {
             end
 
             if guardTarget and guardTarget.x and guardTarget.y then
-                -- Close hard on genuine gather shots, NEVER jump on pump fakes!
+                -- Remember recent pump fakes so Kobe keeps feet planted and punishes with steals
+                if (guardTarget.fake or 0) > 0 then
+                    BD._kobeSawFakeAt = nowT
+                end
+                local recentFake = ((nowT - (BD._kobeSawFakeAt or 0)) <= 0.42)
+
+                local toHxRaw = hx - guardTarget.x
+                local toHyRaw = hy - guardTarget.y
+                local toHLenRaw = math.max(math.sqrt(toHxRaw * toHxRaw + toHyRaw * toHyRaw), 0.1)
+
+                -- Gather handling: smother contest position, NEVER bite on ground pump fakes!
                 if guardTarget.gather then
-                    local closeDist = moveToward(guardTarget.x, guardTarget.y, 0.15)
-                    if closeDist > 1.7 and (mePlr.slideCd or 0) <= 0 then
+                    local contestX = guardTarget.x + (toHxRaw / toHLenRaw) * 1.15
+                    local contestY = guardTarget.y + (toHyRaw / toHLenRaw) * 1.15
+                    local closeToContest = moveToward(contestX, contestY, 0.12)
+                    local closeDist = dist2D(myX, myY, guardTarget.x, guardTarget.y)
+
+                    if closeToContest > 1.55 and (mePlr.slideCd or 0) <= 0 then
                         mePlr.moveCd = 0
                         table.insert(outActs, { t = "slide", dx = outMx, dy = outMy })
                     end
+
                     local isFake = (guardTarget.fake or 0) > 0
                     local gatherT = guardTarget.gather.t or 0
                     local groundT = guardTarget.gather.ground or 0.18
+                    local isAirborne = ((guardTarget.z or 0) > 0.08) or ((guardTarget.vz or 0) > 0.25)
+                    local fin = guardTarget.gather.fin or guardTarget.gather.kind
+                    local isRimFinisher = (fin == "dunk" or fin == "layup" or fin == "euro" or fin == "float")
                     local bRad = (IsoConfig and IsoConfig.play and IsoConfig.play.bRad) or 5.2
-                    if not isFake and closeDist <= (bRad + 1.45) and gatherT >= math.max(0.04, groundT * 0.45) and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.16 then
+
+                    -- Punish ground pump-fake hold with instant steal instead of jumping!
+                    if (isFake or (gatherT < groundT and not isAirborne)) and ballObj then
+                        local sRange = math.max(tonumber(BD.StealRange) or 5.2, 5.9)
+                        if closeDist <= sRange and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.14 then
+                            BD.LastAutoStealAt = nowT
+                            table.insert(outActs, { t = "tap" })
+                        end
+                    end
+
+                    -- Jump ONLY on committed shot (airborne, past ground pump-fake threshold, or active rim finisher)
+                    local committedShot = isAirborne
+                        or (not recentFake and gatherT >= (groundT + 0.028))
+                        or (isRimFinisher and gatherT >= math.max(0.06, groundT * 0.65))
+
+                    if not isFake and committedShot and closeDist <= (bRad + 1.55) and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.16 then
                         BD.LastAutoBlockAt = nowT
                         table.insert(outActs, { t = "jump" })
                     end
                     return outMx, outMy, outActs
                 end
 
-                -- Predict opponent 190ms ahead so Kobe walls off every crossover, stepback, & rim drive!
-                local predX = guardTarget.x + (guardTarget.vx or 0) * 0.19
-                local predY = guardTarget.y + (guardTarget.vy or 0) * 0.19
+                -- Dynamic drive-lane intercept & smothering cushion
+                local vx = guardTarget.vx or 0
+                local vy = guardTarget.vy or 0
+                local speed = math.sqrt(vx * vx + vy * vy)
+                local driveTowardHoop = (vx * toHxRaw + vy * toHyRaw) / toHLenRaw
+                local leadSec = (driveTowardHoop > 4.0) and 0.21 or ((speed > 4.0) and 0.18 or 0.10)
+
+                local predX = guardTarget.x + vx * leadSec
+                local predY = guardTarget.y + vy * leadSec
                 local toHx = hx - predX
                 local toHy = hy - predY
                 local toHLen = math.max(math.sqrt(toHx * toHx + toHy * toHy), 0.1)
                 local tHoopDist = getHoopDist(predX, predY)
-                local cushion = (tHoopDist <= r3 + 1.5) and 2.00 or 2.40
+
+                local cushion
+                if driveTowardHoop > 4.0 then
+                    cushion = math.clamp(tHoopDist * 0.14, 1.35, 1.85)
+                elseif tHoopDist <= r3 + 2.0 then
+                    cushion = 1.48
+                else
+                    cushion = 1.95
+                end
+
                 local gx = predX + (toHx / toHLen) * cushion
                 local gy = predY + (toHy / toHLen) * cushion
+                local dGuard = moveToward(gx, gy, 0.14)
 
-                local dGuard = moveToward(gx, gy, 0.18)
-                if dGuard > 1.25 and (guardTarget.move ~= nil or dGuard > 2.5) and (mePlr.slideCd or 0) <= 0 then
+                -- Quick lateral clamp slide when handler bursts or crosses over
+                if dGuard > 1.30 and (guardTarget.move ~= nil or speed > 6.5 or dGuard > 2.35) and (mePlr.slideCd or 0) <= 0 then
                     mePlr.moveCd = 0
                     table.insert(outActs, { t = "slide", dx = outMx, dy = outMy })
                 end
@@ -12291,8 +12350,9 @@ local BD = {
                 -- Relentless strip-on-sight steal whenever guarding the ball handler within reach
                 if guardTarget == enemyBallHandler and ballObj then
                     local distToHandler = dist2D(myX, myY, guardTarget.x, guardTarget.y)
-                    local sRange = math.max(tonumber(BD.StealRange) or 5.2, 5.8)
-                    if distToHandler <= sRange and ((ballObj.secure or 0) <= 0.15 or (guardTarget.fake or 0) > 0) and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.14 then
+                    local sRange = math.max(tonumber(BD.StealRange) or 5.2, 5.9)
+                    local canStrip = ((ballObj.secure or 0) <= 0.16 or (guardTarget.fake or 0) > 0 or recentFake)
+                    if distToHandler <= sRange and canStrip and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.14 then
                         BD.LastAutoStealAt = nowT
                         table.insert(outActs, { t = "tap" })
                     end

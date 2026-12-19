@@ -307,6 +307,8 @@ local ConfigState = {
     TeamCheck = false,
     UseWhitelist = false,
     TargetNPCs = false,
+    AimbotMode = "Camera CFrame",
+    HumanizedAimbot = false,
     TargetPart = "Head",
     TargetParts = { "Head" },
     HitpartMode = "Closest to Crosshair",
@@ -434,6 +436,7 @@ local ConfigState = {
     NoclipCam = false,
     Headless = false,
     Korblox = false,
+    SelectedLimited = "None",
     -- Self Chams Suite
     SelfChams = false,
     SelfChamsMaterial = "Lava",
@@ -629,6 +632,19 @@ local State = {
     promptDurationCache = setmetatable({}, { __mode = "k" }),
     headlessCache = {},
     korbloxCache = {},
+    aimHumanClock = 0,
+    aimHumanLastTarget = nil,
+    aimHumanAcquireAt = 0,
+    aimLastWarnedMode = nil,
+    avatarTargetInput = "",
+    stolenOutfitUserId = nil,
+    originalAvatarDesc = nil,
+    originalFaceTexture = nil,
+    originalSavedAccessories = nil,
+    originalSavedClothes = nil,
+    originalBodyColors = nil,
+    appliedLimitedInstances = {},
+    appliedLimitedFaceSaved = nil,
     selfChamsCache = setmetatable({}, { __mode = "k" }),
     toolVisualsCache = setmetatable({}, { __mode = "k" }),
     clearedAtmosphereCache = setmetatable({}, { __mode = "k" }),
@@ -4451,12 +4467,22 @@ local function createDropdown(page, text, options, defaultOpt, callback)
     arrow.ZIndex = 16
     arrow.Parent = headerBtn
 
-    local listHolder = Instance.new("Frame")
+    local useScrollList = (#options > 12)
+    local listHolder = Instance.new(useScrollList and "ScrollingFrame" or "Frame")
     listHolder.Position = UDim2.fromOffset(18, 38)
-    listHolder.Size = UDim2.new(1, -20, 0, #options * 20)
+    local maxListH = useScrollList and math.min(#options * 20, 220) or (#options * 20)
+    listHolder.Size = UDim2.new(1, -20, 0, maxListH)
     listHolder.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
     listHolder.BorderColor3 = Color3.fromRGB(48, 48, 48)
     listHolder.BorderSizePixel = 1
+    listHolder.ClipsDescendants = true
+    if useScrollList then
+        listHolder.CanvasSize = UDim2.new(0, 0, 0, #options * 20)
+        listHolder.ScrollBarThickness = 3
+        listHolder.ScrollBarImageColor3 = Theme.Accent
+        listHolder.ScrollingDirection = Enum.ScrollingDirection.Y
+        listHolder.AutomaticCanvasSize = Enum.AutomaticSize.None
+    end
     listHolder.ZIndex = 15
     listHolder.Parent = container
 
@@ -4526,8 +4552,12 @@ local function createDropdown(page, text, options, defaultOpt, callback)
 
     headerBtn.MouseButton1Click:Connect(function()
         isOpen = not isOpen
-        local openHeight = 40 + (#options * 20)
-        listHolder.Size = UDim2.new(1, -20, 0, #options * 20)
+        local listH = (#options > 12) and math.min(#options * 20, 220) or (#options * 20)
+        local openHeight = 40 + listH
+        listHolder.Size = UDim2.new(1, -20, 0, listH)
+        if listHolder:IsA("ScrollingFrame") then
+            listHolder.CanvasSize = UDim2.new(0, 0, 0, #options * 20)
+        end
         tween(container, SmoothTween, {
             Size = UDim2.new(1, 0, 0, isOpen and openHeight or 38),
         })
@@ -12519,6 +12549,582 @@ local function applyKorblox(state)
     end
 end
 
+-- Verified Rare Roblox Limiteds Catalog (No Korblox / No Headless)
+local LIMITED_OPTIONS = {
+    "None",
+    "Fiery Horns of the Netherworld",
+    "Frozen Horns of the Frigid Planes",
+    "Poisoned Horns of the Toxic Wasteland",
+    "Black Iron Horns",
+    "Dominus Empyreus",
+    "Dominus Frigidus",
+    "Dominus Infernus",
+    "Dominus Aureus",
+    "Dominus Messor",
+    "Dominus Rex",
+    "Dominus Vespertilio",
+    "Dominus Astra",
+    "Dominus Praefectus",
+    "Dominus Formidulosus",
+    "Valkyrie Helm",
+    "Ice Valkyrie",
+    "Violet Valkyrie",
+    "Emerald Valkyrie",
+    "Blackvalk",
+    "Sparkle Time Fedora",
+    "Midnight Blue Sparkle Time Fedora",
+    "Purple Sparkle Time Fedora",
+    "Green Sparkle Time Fedora",
+    "Red Sparkle Time Fedora",
+    "White Sparkle Time Fedora",
+    "Black Sparkle Time Fedora",
+    "Clockwork's Headphones",
+    "Clockwork's Shades",
+    "Domino Crown",
+    "Viridian Domino Crown",
+    "The Void Star",
+    "8-Bit Royal Crown",
+    "Golden Crown",
+    "Black Iron King of the Night",
+    "Silver King of the Night",
+    "Adurite King of the Night",
+    "The Classic ROBLOX Fedora",
+    "Perfectly Legitimate Business Hat",
+    "Green Banded Top Hat",
+    "Red Baseball Cap",
+    "Black Iron Commando",
+    "Virtual Commando",
+    "White Ninja Headband",
+    "Sinister Branches",
+    "Swordpack",
+    "Festive Narwhal",
+    "Super Super Happy Face",
+    "Playful Vampire",
+    "Prankster",
+}
+
+local LIMITED_CATALOG = {
+    ["Fiery Horns of the Netherworld"] = { Id = 215718515, Kind = "Accessory" },
+    ["Frozen Horns of the Frigid Planes"] = { Id = 74891470, Kind = "Accessory" },
+    ["Poisoned Horns of the Toxic Wasteland"] = { Id = 1744060292, Kind = "Accessory" },
+    ["Black Iron Horns"] = { Id = 628771505, Kind = "Accessory" },
+    ["Dominus Empyreus"] = { Id = 21070012, Kind = "Accessory" },
+    ["Dominus Frigidus"] = { Id = 48545806, Kind = "Accessory" },
+    ["Dominus Infernus"] = { Id = 31101391, Kind = "Accessory" },
+    ["Dominus Aureus"] = { Id = 138932314, Kind = "Accessory" },
+    ["Dominus Messor"] = { Id = 64444871, Kind = "Accessory" },
+    ["Dominus Rex"] = { Id = 250395631, Kind = "Accessory" },
+    ["Dominus Vespertilio"] = { Id = 96103379, Kind = "Accessory" },
+    ["Dominus Astra"] = { Id = 162067148, Kind = "Accessory" },
+    ["Dominus Praefectus"] = { Id = 527365852, Kind = "Accessory" },
+    ["Dominus Formidulosus"] = { Id = 4255053867, Kind = "Accessory" },
+    ["Valkyrie Helm"] = { Id = 1365767, Kind = "Accessory" },
+    ["Ice Valkyrie"] = { Id = 4390891467, Kind = "Accessory" },
+    ["Violet Valkyrie"] = { Id = 1402432199, Kind = "Accessory" },
+    ["Emerald Valkyrie"] = { Id = 2830437685, Kind = "Accessory" },
+    ["Blackvalk"] = { Id = 124730194, Kind = "Accessory" },
+    ["Sparkle Time Fedora"] = { Id = 1285307, Kind = "Accessory" },
+    ["Midnight Blue Sparkle Time Fedora"] = { Id = 119916949, Kind = "Accessory" },
+    ["Purple Sparkle Time Fedora"] = { Id = 63043890, Kind = "Accessory" },
+    ["Green Sparkle Time Fedora"] = { Id = 100929604, Kind = "Accessory" },
+    ["Red Sparkle Time Fedora"] = { Id = 72082328, Kind = "Accessory" },
+    ["White Sparkle Time Fedora"] = { Id = 1016143686, Kind = "Accessory" },
+    ["Black Sparkle Time Fedora"] = { Id = 259423244, Kind = "Accessory" },
+    ["Clockwork's Headphones"] = { Id = 1235488, Kind = "Accessory" },
+    ["Clockwork's Shades"] = { Id = 11748356, Kind = "Accessory" },
+    ["Domino Crown"] = { Id = 1031429, Kind = "Accessory" },
+    ["Viridian Domino Crown"] = { Id = 4390890198, Kind = "Accessory" },
+    ["The Void Star"] = { Id = 1125510, Kind = "Accessory" },
+    ["8-Bit Royal Crown"] = { Id = 10159600649, Kind = "Accessory" },
+    ["Golden Crown"] = { Id = 1081300, Kind = "Accessory" },
+    ["Black Iron King of the Night"] = { Id = 439946249, Kind = "Accessory" },
+    ["Silver King of the Night"] = { Id = 439945661, Kind = "Accessory" },
+    ["Adurite King of the Night"] = { Id = 439946101, Kind = "Accessory" },
+    ["The Classic ROBLOX Fedora"] = { Id = 1029025, Kind = "Accessory" },
+    ["Perfectly Legitimate Business Hat"] = { Id = 19027209, Kind = "Accessory" },
+    ["Green Banded Top Hat"] = { Id = 1563352, Kind = "Accessory" },
+    ["Red Baseball Cap"] = { Id = 1028606, Kind = "Accessory" },
+    ["Black Iron Commando"] = { Id = 928908332, Kind = "Accessory" },
+    ["Virtual Commando"] = { Id = 362081769, Kind = "Accessory" },
+    ["White Ninja Headband"] = { Id = 11297746, Kind = "Accessory" },
+    ["Sinister Branches"] = { Id = 71484026, Kind = "Accessory" },
+    ["Swordpack"] = { Id = 19398258, Kind = "Accessory" },
+    ["Festive Narwhal"] = { Id = 140469731, Kind = "Accessory" },
+    ["Super Super Happy Face"] = { Id = 494291269, Kind = "Face" },
+    ["Playful Vampire"] = { Id = 2409285794, Kind = "Face" },
+    ["Prankster"] = { Id = 20052135, Kind = "Face" },
+}
+
+local function loadAssetObjectsSafe(assetId)
+    local loaded = {}
+    pcall(function()
+        if type(game.GetObjects) == "function" then
+            local objs = game:GetObjects("rbxassetid://" .. tostring(assetId))
+            if type(objs) == "table" then
+                for _, obj in ipairs(objs) do
+                    table.insert(loaded, obj)
+                end
+            end
+        end
+    end)
+    if #loaded == 0 then
+        pcall(function()
+            local InsertService = safeGetService("InsertService")
+            if InsertService then
+                local model = InsertService:LoadAsset(tonumber(assetId))
+                if model then
+                    for _, ch in ipairs(model:GetChildren()) do
+                        ch.Parent = nil
+                        table.insert(loaded, ch)
+                    end
+                    model:Destroy()
+                end
+            end
+        end)
+    end
+    return loaded
+end
+
+local function attachAccessoryToChar(char, hum, accObj)
+    if not char or not accObj then return nil end
+    local clone = accObj:Clone()
+    clone:SetAttribute("CoreXYZ_CustomLimited", true)
+    local attached = false
+    if hum then
+        attached = pcall(function()
+            hum:AddAccessory(clone)
+        end)
+    end
+    if not attached or not clone.Parent then
+        clone.Parent = char
+        local handle = clone:FindFirstChild("Handle")
+        if handle and handle:IsA("BasePart") then
+            handle.CanCollide = false
+            handle.Massless = true
+            local accAtt = handle:FindFirstChildWhichIsA("Attachment")
+            local targetPart = nil
+            local charAtt = nil
+            if accAtt then
+                for _, desc in ipairs(char:GetDescendants()) do
+                    if desc:IsA("Attachment") and desc.Name == accAtt.Name and not desc:IsDescendantOf(clone) then
+                        charAtt = desc
+                        targetPart = desc.Parent
+                        break
+                    end
+                end
+            end
+            if not targetPart then
+                targetPart = char:FindFirstChild("Head") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+            end
+            if targetPart and targetPart:IsA("BasePart") then
+                if charAtt and accAtt then
+                    handle.CFrame = targetPart.CFrame * charAtt.CFrame * accAtt.CFrame:Inverse()
+                else
+                    handle.CFrame = targetPart.CFrame
+                end
+                local weld = Instance.new("WeldConstraint")
+                weld.Name = "CoreXYZ_LimitedWeld"
+                weld.Part0 = targetPart
+                weld.Part1 = handle
+                weld.Parent = handle
+            end
+        end
+    end
+    return clone
+end
+
+local function clearAppliedLimiteds()
+    for _, inst in ipairs(State.appliedLimitedInstances) do
+        if inst and inst.Parent then
+            pcall(function() inst:Destroy() end)
+        end
+    end
+    table.clear(State.appliedLimitedInstances)
+
+    local char = LocalPlayer and LocalPlayer.Character
+    if char then
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:GetAttribute("CoreXYZ_CustomLimited") then
+                pcall(function() ch:Destroy() end)
+            end
+        end
+        if State.appliedLimitedFaceSaved ~= nil then
+            local head = char:FindFirstChild("Head")
+            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
+            if faceDecal and faceDecal:IsA("Decal") then
+                pcall(function() faceDecal.Texture = State.appliedLimitedFaceSaved end)
+            end
+            State.appliedLimitedFaceSaved = nil
+        end
+    else
+        State.appliedLimitedFaceSaved = nil
+    end
+end
+
+local function applyLimitedSelection(name)
+    clearAppliedLimiteds()
+    if not name or name == "None" then
+        if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
+            task.defer(function() UI.HomeAvatarCtrl.RefreshClone() end)
+        end
+        return
+    end
+    local entry = LIMITED_CATALOG[name]
+    if not entry then return end
+    local char = LocalPlayer and LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum then return end
+
+    task.spawn(function()
+        local objs = loadAssetObjectsSafe(entry.Id)
+        if not char.Parent or ConfigState.SelectedLimited ~= name then return end
+
+        if entry.Kind == "Face" then
+            local head = char:FindFirstChild("Head")
+            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
+            local newTex = nil
+            for _, obj in ipairs(objs) do
+                if obj:IsA("Decal") then
+                    newTex = obj.Texture
+                    break
+                else
+                    local d = obj:FindFirstChildWhichIsA("Decal", true)
+                    if d then
+                        newTex = d.Texture
+                        break
+                    end
+                end
+            end
+            if not newTex then
+                newTex = "rbxthumb://type=Asset&id=" .. tostring(entry.Id) .. "&w=420&h=420"
+            end
+            if faceDecal and faceDecal:IsA("Decal") then
+                if State.appliedLimitedFaceSaved == nil then
+                    State.appliedLimitedFaceSaved = faceDecal.Texture
+                end
+                pcall(function() faceDecal.Texture = newTex end)
+            end
+        else
+            for _, obj in ipairs(objs) do
+                if obj:IsA("Accessory") then
+                    local added = attachAccessoryToChar(char, hum, obj)
+                    if added then
+                        table.insert(State.appliedLimitedInstances, added)
+                    end
+                else
+                    local nestedAcc = obj:FindFirstChildWhichIsA("Accessory", true)
+                    if nestedAcc then
+                        local added = attachAccessoryToChar(char, hum, nestedAcc)
+                        if added then
+                            table.insert(State.appliedLimitedInstances, added)
+                        end
+                    end
+                end
+                pcall(function() obj:Destroy() end)
+            end
+        end
+
+        if ConfigState.Headless then applyHeadless(true) end
+        if ConfigState.Korblox then applyKorblox(true) end
+        if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
+            pcall(UI.HomeAvatarCtrl.RefreshClone)
+        end
+    end)
+end
+
+local function stripAnimationsFromDescription(desc)
+    if not desc then return end
+    pcall(function()
+        desc.IdleAnimation = 0
+        desc.WalkAnimation = 0
+        desc.RunAnimation = 0
+        desc.JumpAnimation = 0
+        desc.FallAnimation = 0
+        desc.ClimbAnimation = 0
+        desc.SwimAnimation = 0
+        desc.MoodAnimation = 0
+    end)
+end
+
+local function captureOriginalAvatarState(char, hum)
+    if State.originalAvatarDesc == nil and hum then
+        pcall(function()
+            local d = hum:GetAppliedDescription()
+            if d then
+                stripAnimationsFromDescription(d)
+                State.originalAvatarDesc = d
+            end
+        end)
+    end
+    if State.originalSavedAccessories == nil and char then
+        State.originalSavedAccessories = {}
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:IsA("Accessory") and not ch:GetAttribute("CoreXYZ_CustomLimited") then
+                pcall(function()
+                    table.insert(State.originalSavedAccessories, ch:Clone())
+                end)
+            end
+        end
+    end
+    if State.originalSavedClothes == nil and char then
+        State.originalSavedClothes = {}
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") then
+                pcall(function()
+                    table.insert(State.originalSavedClothes, ch:Clone())
+                end)
+            end
+        end
+    end
+    if State.originalBodyColors == nil and char then
+        local bc = char:FindFirstChildOfClass("BodyColors")
+        if bc then
+            State.originalBodyColors = bc:Clone()
+        end
+    end
+    if State.originalFaceTexture == nil and char then
+        local head = char:FindFirstChild("Head")
+        local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
+        if faceDecal and faceDecal:IsA("Decal") then
+            State.originalFaceTexture = faceDecal.Texture
+        end
+    end
+end
+
+local function applyDescriptionNoAnimations(char, hum, rawDesc)
+    if not char or not hum or not rawDesc then return false end
+    local desc = rawDesc:Clone()
+    stripAnimationsFromDescription(desc)
+
+    -- Preserve local player's current Animate script so animations are NEVER stolen
+    local animateScript = char:FindFirstChild("Animate")
+    local savedAnimState = {}
+    if animateScript then
+        for _, d in ipairs(animateScript:GetDescendants()) do
+            if d:IsA("Animation") then
+                savedAnimState[d] = d.AnimationId
+            end
+        end
+    end
+
+    local applied = false
+    pcall(function()
+        if type(hum.ApplyDescriptionClientServer) == "function" then
+            hum:ApplyDescriptionClientServer(desc)
+            applied = true
+        end
+    end)
+    if not applied then
+        applied = pcall(function()
+            hum:ApplyDescription(desc)
+        end)
+    end
+
+    for animObj, animId in pairs(savedAnimState) do
+        if animObj and animObj.Parent then
+            pcall(function() animObj.AnimationId = animId end)
+        end
+    end
+
+    if not applied then
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:IsA("Accessory") or ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") then
+                pcall(function() ch:Destroy() end)
+            end
+        end
+
+        local bc = char:FindFirstChildOfClass("BodyColors") or Instance.new("BodyColors", char)
+        pcall(function()
+            bc.HeadColor3 = desc.HeadColor
+            bc.TorsoColor3 = desc.TorsoColor
+            bc.LeftArmColor3 = desc.LeftArmColor
+            bc.RightArmColor3 = desc.RightArmColor
+            bc.LeftLegColor3 = desc.LeftLegColor
+            bc.RightLegColor3 = desc.RightLegColor
+        end)
+
+        local function applyClothingAsset(assetId, className)
+            if not assetId or assetId <= 0 then return end
+            local objs = loadAssetObjectsSafe(assetId)
+            local found = false
+            for _, obj in ipairs(objs) do
+                if obj:IsA(className) then
+                    obj.Parent = char
+                    found = true
+                else
+                    pcall(function() obj:Destroy() end)
+                end
+            end
+            if not found then
+                local inst = Instance.new(className)
+                if className == "Shirt" then
+                    inst.ShirtTemplate = "rbxassetid://" .. tostring(assetId)
+                elseif className == "Pants" then
+                    inst.PantsTemplate = "rbxassetid://" .. tostring(assetId)
+                elseif className == "ShirtGraphic" then
+                    inst.Graphic = "rbxassetid://" .. tostring(assetId)
+                end
+                inst.Parent = char
+            end
+        end
+
+        applyClothingAsset(desc.Shirt, "Shirt")
+        applyClothingAsset(desc.Pants, "Pants")
+        applyClothingAsset(desc.GraphicTShirt, "ShirtGraphic")
+
+        if desc.Face and desc.Face > 0 then
+            local head = char:FindFirstChild("Head")
+            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
+            if faceDecal and faceDecal:IsA("Decal") then
+                local faceObjs = loadAssetObjectsSafe(desc.Face)
+                local appliedFace = false
+                for _, obj in ipairs(faceObjs) do
+                    if obj:IsA("Decal") then
+                        faceDecal.Texture = obj.Texture
+                        appliedFace = true
+                    end
+                    pcall(function() obj:Destroy() end)
+                end
+                if not appliedFace then
+                    faceDecal.Texture = "rbxthumb://type=Asset&id=" .. tostring(desc.Face) .. "&w=420&h=420"
+                end
+            end
+        end
+
+        local okAcc, accList = pcall(function() return desc:GetAccessories(true) end)
+        if okAcc and type(accList) == "table" then
+            for _, info in ipairs(accList) do
+                if info and info.AssetId and info.AssetId > 0 then
+                    local objs = loadAssetObjectsSafe(info.AssetId)
+                    for _, obj in ipairs(objs) do
+                        if obj:IsA("Accessory") then
+                            attachAccessoryToChar(char, hum, obj)
+                        end
+                        pcall(function() obj:Destroy() end)
+                    end
+                end
+            end
+        end
+    end
+
+    return true
+end
+
+local function stealAvatarFromInput(rawInput, silentNotify)
+    local query = tostring(rawInput or ""):match("^%s*(.-)%s*$")
+    if query == "" then
+        if not silentNotify then
+            notify("Fatality.wtf | Avatar", "Enter a Roblox Username or UserId first.", 3)
+        end
+        return
+    end
+    local char = LocalPlayer and LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum then return end
+
+    captureOriginalAvatarState(char, hum)
+
+    task.spawn(function()
+        local targetUid = tonumber(query)
+        local resolvedName = query
+        if not targetUid then
+            local okUid, uidRes = pcall(function()
+                return Players:GetUserIdFromNameAsync(query)
+            end)
+            if okUid and uidRes then
+                targetUid = uidRes
+            end
+        else
+            pcall(function()
+                resolvedName = Players:GetNameFromUserIdAsync(targetUid)
+            end)
+        end
+
+        if not targetUid then
+            if not silentNotify then
+                notify("Fatality.wtf | Avatar", "Could not find Roblox user: " .. query, 4)
+            end
+            return
+        end
+
+        local okDesc, desc = pcall(function()
+            return Players:GetHumanoidDescriptionFromUserId(targetUid)
+        end)
+        if not okDesc or not desc then
+            if not silentNotify then
+                notify("Fatality.wtf | Avatar", "Failed to load outfit for " .. tostring(resolvedName), 4)
+            end
+            return
+        end
+
+        State.stolenOutfitUserId = targetUid
+        State.appliedLimitedFaceSaved = nil
+        applyDescriptionNoAnimations(char, hum, desc)
+
+        if ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
+            applyLimitedSelection(ConfigState.SelectedLimited)
+        end
+        if ConfigState.Headless then applyHeadless(true) end
+        if ConfigState.Korblox then applyKorblox(true) end
+        if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
+            pcall(UI.HomeAvatarCtrl.RefreshClone)
+        end
+
+        if not silentNotify then
+            notify("Fatality.wtf | Avatar", string.format("Stole outfit from %s (animations preserved).", tostring(resolvedName)), 4)
+        end
+    end)
+end
+
+local function resetOriginalAvatar(silentNotify)
+    State.stolenOutfitUserId = nil
+    local char = LocalPlayer and LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum then return end
+
+    if State.originalAvatarDesc then
+        pcall(function()
+            applyDescriptionNoAnimations(char, hum, State.originalAvatarDesc)
+        end)
+    elseif State.originalSavedAccessories then
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:IsA("Accessory") or ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") then
+                pcall(function() ch:Destroy() end)
+            end
+        end
+        for _, acc in ipairs(State.originalSavedAccessories) do
+            attachAccessoryToChar(char, hum, acc)
+        end
+        for _, cl in ipairs(State.originalSavedClothes or {}) do
+            cl:Clone().Parent = char
+        end
+        if State.originalBodyColors then
+            local curBc = char:FindFirstChildOfClass("BodyColors")
+            if curBc then curBc:Destroy() end
+            State.originalBodyColors:Clone().Parent = char
+        end
+        if State.originalFaceTexture then
+            local head = char:FindFirstChild("Head")
+            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
+            if faceDecal and faceDecal:IsA("Decal") then
+                faceDecal.Texture = State.originalFaceTexture
+            end
+        end
+    end
+
+    if ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
+        applyLimitedSelection(ConfigState.SelectedLimited)
+    end
+    if ConfigState.Headless then applyHeadless(true) end
+    if ConfigState.Korblox then applyKorblox(true) end
+    if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
+        pcall(UI.HomeAvatarCtrl.RefreshClone)
+    end
+    if not silentNotify then
+        notify("Fatality.wtf | Avatar", "Original avatar restored.", 3)
+    end
+end
+
 local function applyInstantInteract(state)
     if state then
         for _, desc in ipairs(workspace:GetDescendants()) do
@@ -13218,8 +13824,17 @@ end)()
             State.cachedAimTarget = nil
             State.aimCurrentTargetModel = nil
             State.aimSwitchCooldownUntil = 0
+            State.aimHumanLastTarget = nil
         end
     end, { ShowKeybindBadge = true })
+    createDropdown(CombatTab, "Aimbot Mode", { "Camera CFrame", "MouseMoverel", "MouseMoveAbs" }, ConfigState.AimbotMode or "Camera CFrame", function(opt)
+        ConfigState.AimbotMode = opt
+        State.aimLastWarnedMode = nil
+    end)
+    createToggle(CombatTab, "Humanized Aimbot", false, function(val)
+        ConfigState.HumanizedAimbot = val
+        State.aimHumanLastTarget = nil
+    end)
     createToggle(CombatTab, "FOV Circle", false, function(val)
         ConfigState.ShowFOV = val
         UI.FovCircle.Visible = val
@@ -15010,6 +15625,25 @@ end)()
         ConfigState.Korblox = val
         applyKorblox(val)
     end)
+
+    do
+        local AvatarBox = UI.createSectionBox(VisualsTab, "Avatar")
+        local avatarUserBox = createTextInputRow(AvatarBox, "Target User", "Username or UserId...", "", function(text)
+            State.avatarTargetInput = tostring(text or "")
+        end)
+        createButton(AvatarBox, "Steal Outfit", function()
+            local query = (avatarUserBox and avatarUserBox.Text) or State.avatarTargetInput or ""
+            State.avatarTargetInput = query
+            stealAvatarFromInput(query, false)
+        end)
+        createButton(AvatarBox, "Reset Original Avatar", function()
+            resetOriginalAvatar(false)
+        end)
+        createDropdown(AvatarBox, "Limiteds", LIMITED_OPTIONS, ConfigState.SelectedLimited or "None", function(opt)
+            ConfigState.SelectedLimited = opt
+            applyLimitedSelection(opt)
+        end)
+    end
 
     -- SUITE 1: SELF CHAMS (21 Materials, Fill/Outline Swatches, Fill/Outline Transparency, Rainbow, Pulse, Glow Rim)
     do
@@ -19794,7 +20428,7 @@ end)()
 
         -- Disable all universal & game-specific ConfigState runtime flags BEFORE running restores
         local falseKeys = {
-            "Aimbot", "AimbotWallCheck", "AimbotPingComp", "AimbotPrediction", "AimbotSwitchDelay",
+            "Aimbot", "HumanizedAimbot", "AimbotWallCheck", "AimbotPingComp", "AimbotPrediction", "AimbotSwitchDelay",
             "ShowFOV", "TeamCheck", "UseWhitelist", "TargetNPCs",
             "SilentAim", "SilentPingComp", "SilentPrediction", "SilentSwitchDelay", "SilentWallBang", "SilentShowFOV",
             "HitboxExpander", "AntiAim", "DeviceSpoofer",
@@ -19843,6 +20477,9 @@ end)()
         pcall(restoreAllHitboxes)
         pcall(restoreNoClipCollisions)
         pcall(restoreAntiFlingCollisions)
+        ConfigState.SelectedLimited = "None"
+        pcall(clearAppliedLimiteds)
+        pcall(resetOriginalAvatar, true)
         pcall(applyHeadless, false)
         pcall(applyKorblox, false)
         pcall(setFreecamEnabled, false)
@@ -20144,6 +20781,15 @@ State.trackConnection(LocalPlayer.CharacterAdded:Connect(function(character)
     end
     if ConfigState.Freecam then
         setFreecamEnabled(false)
+    end
+    if State.stolenOutfitUserId then
+        task.delay(0.45, function()
+            stealAvatarFromInput(tostring(State.stolenOutfitUserId), true)
+        end)
+    elseif ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
+        task.delay(0.45, function()
+            applyLimitedSelection(ConfigState.SelectedLimited)
+        end)
     end
     if ConfigState.Headless then
         task.delay(0.5, function() applyHeadless(true) end)
@@ -20789,7 +21435,7 @@ do
             end
         end
 
-        -- Classic Single-Toggle Aimbot Lock-In (Frame-rate independent exponential smoothing + horizontal character tracking)
+        -- Aimbot Controller (Modes: Camera CFrame | MouseMoverel | MouseMoveAbs + Optional Humanized Aimbot)
         if ConfigState.Aimbot then
             local okAim, target = pcall(getClosestTarget, camera)
             if not okAim then
@@ -20797,28 +21443,106 @@ do
             end
             State.cachedAimTarget = target
             if target and target.Parent then
+                local nowAim = os.clock()
+                if State.aimHumanLastTarget ~= target then
+                    State.aimHumanLastTarget = target
+                    State.aimHumanAcquireAt = nowAim
+                end
+
                 local targetPos = State.computePredictedTargetPosition(
                     target,
                     ConfigState.AimbotPrediction,
                     ConfigState.AimbotPredictionAmount,
                     ConfigState.AimbotPingComp
                 ) or target.Position
-                local camGoal = CFrame.new(camera.CFrame.Position, targetPos)
-                local rawSmooth = math.clamp(ConfigState.Smoothness or 0.9, 0.05, 1)
-                local expFactor = (rawSmooth >= 0.98) and 1 or math.clamp(1 - math.exp(-(rawSmooth * 34) * safeDt), rawSmooth * 0.5, 1)
-                camera.CFrame = camera.CFrame:Lerp(camGoal, expFactor)
 
-                -- Rotate LocalPlayer's Character horizontally toward the locked target so your character aims with your screen!
-                if myHRP and not ConfigState.Spinbot and not ConfigState.AntiAim and not State.orbitingPlayerName then
-                    local myPos = myHRP.Position
-                    local flatTarget = Vector3.new(targetPos.X, myPos.Y, targetPos.Z)
-                    if (flatTarget - myPos).Magnitude > 0.05 then
-                        myHRP.CFrame = CFrame.new(myPos, flatTarget)
+                local rawSmooth = math.clamp(ConfigState.Smoothness or 0.9, 0.05, 1)
+                local humanized = (ConfigState.HumanizedAimbot == true)
+                local reactionReady = true
+
+                if humanized then
+                    State.aimHumanClock = (State.aimHumanClock or 0) + safeDt
+                    if (nowAim - (State.aimHumanAcquireAt or 0)) < 0.055 then
+                        reactionReady = false
+                    end
+                    local ht = State.aimHumanClock
+                    local camDist = math.max((targetPos - camera.CFrame.Position).Magnitude, 1)
+                    local swayScale = math.clamp(camDist * 0.0045, 0.02, 0.28)
+                    local ox = math.sin(ht * 6.4) * swayScale + math.cos(ht * 11.3) * (swayScale * 0.45)
+                    local oy = math.cos(ht * 5.2) * (swayScale * 0.75) + math.sin(ht * 9.7) * (swayScale * 0.35)
+                    local oz = math.sin(ht * 4.8) * (swayScale * 0.55)
+                    targetPos = targetPos + Vector3.new(ox, oy, oz)
+                    local speedPulse = 0.78 + 0.22 * math.sin(ht * 3.9)
+                    rawSmooth = math.min(rawSmooth * speedPulse, 0.72)
+                end
+
+                if reactionReady then
+                    local mode = ConfigState.AimbotMode or "Camera CFrame"
+                    if mode == "MouseMoverel" or mode == "MouseMoveAbs" then
+                        local vpPos, onScreen = camera:WorldToViewportPoint(targetPos)
+                        if onScreen and vpPos.Z > 0 then
+                            local cursorPos = UserInputService:GetMouseLocation()
+                            local dx = vpPos.X - cursorPos.X
+                            local dy = vpPos.Y - cursorPos.Y
+                            local stepScale = (rawSmooth >= 0.98 and not humanized)
+                                and 0.95
+                                or math.clamp(1 - math.exp(-(rawSmooth * 22) * safeDt), 0.06, 0.78)
+                            local gEnv = (type(getgenv) == "function" and getgenv()) or Env or _G
+
+                            if mode == "MouseMoverel" then
+                                local mmRel = (type(mousemoverel) == "function" and mousemoverel)
+                                    or (type(gEnv) == "table" and type(gEnv.mousemoverel) == "function" and gEnv.mousemoverel)
+                                    or (type(Input) == "table" and type(Input.MouseMove) == "function" and Input.MouseMove)
+                                    or (type(gEnv) == "table" and type(gEnv.Input) == "table" and type(gEnv.Input.MouseMove) == "function" and gEnv.Input.MouseMove)
+                                if mmRel then
+                                    local moveX = math.clamp(dx * stepScale, -180, 180)
+                                    local moveY = math.clamp(dy * stepScale, -180, 180)
+                                    pcall(mmRel, moveX, moveY)
+                                elseif State.aimLastWarnedMode ~= mode then
+                                    State.aimLastWarnedMode = mode
+                                    notify("Fatality.wtf | Aimbot", "Executor does not support mousemoverel.", 4)
+                                end
+                            else
+                                local mmAbs = (type(mousemoveabs) == "function" and mousemoveabs)
+                                    or (type(gEnv) == "table" and type(gEnv.mousemoveabs) == "function" and gEnv.mousemoveabs)
+                                if mmAbs then
+                                    local nextX = math.floor(cursorPos.X + dx * stepScale + 0.5)
+                                    local nextY = math.floor(cursorPos.Y + dy * stepScale + 0.5)
+                                    pcall(mmAbs, nextX, nextY)
+                                else
+                                    local mmRel = (type(mousemoverel) == "function" and mousemoverel)
+                                        or (type(gEnv) == "table" and type(gEnv.mousemoverel) == "function" and gEnv.mousemoverel)
+                                    if mmRel then
+                                        pcall(mmRel, math.clamp(dx * stepScale, -180, 180), math.clamp(dy * stepScale, -180, 180))
+                                    elseif State.aimLastWarnedMode ~= mode then
+                                        State.aimLastWarnedMode = mode
+                                        notify("Fatality.wtf | Aimbot", "Executor does not support mousemoveabs.", 4)
+                                    end
+                                end
+                            end
+                        end
+                    else
+                        -- Default: Camera CFrame
+                        local camGoal = CFrame.new(camera.CFrame.Position, targetPos)
+                        local expFactor = (rawSmooth >= 0.98 and not humanized)
+                            and 1
+                            or math.clamp(1 - math.exp(-(rawSmooth * 34) * safeDt), rawSmooth * 0.45, 1)
+                        camera.CFrame = camera.CFrame:Lerp(camGoal, expFactor)
+                        if not humanized and myHRP and not ConfigState.Spinbot and not ConfigState.AntiAim and not State.orbitingPlayerName then
+                            local myPos = myHRP.Position
+                            local flatTarget = Vector3.new(targetPos.X, myPos.Y, targetPos.Z)
+                            if (flatTarget - myPos).Magnitude > 0.05 then
+                                myHRP.CFrame = CFrame.new(myPos, flatTarget)
+                            end
+                        end
                     end
                 end
+            else
+                State.aimHumanLastTarget = nil
             end
         else
             State.cachedAimTarget = nil
+            State.aimHumanLastTarget = nil
         end
 
         -- Screen Resolution Stretch (Runs at RenderPriority.Camera + 1; never writes custom fields onto Camera userdata!)

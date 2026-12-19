@@ -1,4 +1,4 @@
--- fatality.wtf | Intro & Loader (Monochrome Native UI)
+-- fatality.wtf | Intro & Loader (Monochrome Native UI + Dynamic Target Detection)
 
 if type(getgenv) ~= "function" or type(loadstring) ~= "function" then
     warn("[fatality.wtf] Executor is missing getgenv/loadstring.")
@@ -16,14 +16,164 @@ local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Players = game:GetService("Players")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+local SUPPORTED_GAME_SPECS = {
+    {
+        Name = "Basketball Duels",
+        File = "Basketball.Duels.lua",
+        GameIds = { [10773229738] = true, [9626795484] = true },
+        PlaceIds = { [134954408729617] = true, [115110570222234] = true },
+        Keywords = { "basketball duels" },
+    },
+    {
+        Name = "Ragdoll Soccer",
+        File = "Ragdoll-soccer.lua",
+        GameIds = { [10770730129] = true, [9007358025] = true },
+        PlaceIds = { [106931373443671] = true, [109403287598520] = true },
+        Keywords = { "ragdoll soccer" },
+    },
+    {
+        Name = "Backseat Rally",
+        File = "Backseat-rally.lua",
+        GameIds = { [10769543742] = true, [10770979864] = true },
+        PlaceIds = { [94278659624110] = true, [117383636642860] = true, [76325748803961] = true },
+        Keywords = { "backseat rally" },
+    },
+    {
+        Name = "One Shot",
+        File = "One-shot.lua",
+        GameIds = { [9294074907] = true, [9541068758] = true },
+        PlaceIds = { [90568084448279] = true, [104900348522567] = true },
+        Keywords = { "one shot" },
+    },
+}
+
+local targetUrl = env.FatalityWtf_LoadUrl
+    or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
+
+local function detectMode(urlStr)
+    if type(env.FatalityWtf_Mode) == "string" then
+        local m = string.lower(env.FatalityWtf_Mode)
+        if m == "universal" or m == "loader" or m == "game" then
+            return m
+        end
+    end
+    local lowerUrl = string.lower(tostring(urlStr or ""))
+    if string.find(lowerUrl, "core.xyz.lua", 1, true) or string.find(lowerUrl, "universal", 1, true) then
+        return "universal"
+    elseif string.find(lowerUrl, "loader.lua", 1, true) then
+        return "loader"
+    end
+    return "game"
+end
+
+local INTRO_MODE = detectMode(targetUrl)
+
+local function resolveCurrentGameName()
+    local nameStr = tostring(game.Name or "")
+    pcall(function()
+        local info = MarketplaceService:GetProductInfo(game.PlaceId)
+        if info and type(info.Name) == "string" and info.Name ~= "" then
+            nameStr = info.Name
+        end
+    end)
+    if nameStr == "" then
+        nameStr = "Place " .. tostring(game.PlaceId)
+    end
+    return nameStr
+end
+
+local CURRENT_GAME_NAME = resolveCurrentGameName()
+local CURRENT_GAME_LOWER = string.lower(CURRENT_GAME_NAME)
+local CURRENT_GID = tonumber(game.GameId) or game.GameId
+local CURRENT_PID = tonumber(game.PlaceId) or game.PlaceId
+
+local function matchesSpec(spec)
+    if not spec then return false end
+    if spec.GameIds and spec.GameIds[CURRENT_GID] then
+        return true
+    end
+    if spec.PlaceIds and spec.PlaceIds[CURRENT_PID] then
+        return true
+    end
+    if spec.Keywords then
+        for _, kw in ipairs(spec.Keywords) do
+            if string.find(CURRENT_GAME_LOWER, string.lower(kw), 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function findExpectedGameSpec()
+    if type(env.FatalityWtf_GameName) == "string" and env.FatalityWtf_GameName ~= "" then
+        local want = string.lower(env.FatalityWtf_GameName)
+        for _, spec in ipairs(SUPPORTED_GAME_SPECS) do
+            if string.lower(spec.Name) == want or string.find(string.lower(spec.File), want, 1, true) then
+                return spec
+            end
+        end
+        return {
+            Name = env.FatalityWtf_GameName,
+            Keywords = { env.FatalityWtf_GameName },
+        }
+    end
+    local lowerUrl = string.lower(tostring(targetUrl or ""))
+    for _, spec in ipairs(SUPPORTED_GAME_SPECS) do
+        local fLower = string.lower(spec.File)
+        local nLower = string.lower(spec.Name)
+        if string.find(lowerUrl, fLower, 1, true)
+            or string.find(lowerUrl, nLower:gsub("%s+", "-"), 1, true)
+            or string.find(lowerUrl, nLower:gsub("%s+", "."), 1, true)
+        then
+            return spec
+        end
+    end
+    return nil
+end
+
+local function findCurrentSupportedSpec()
+    for _, spec in ipairs(SUPPORTED_GAME_SPECS) do
+        if matchesSpec(spec) then
+            return spec
+        end
+    end
+    return nil
+end
+
+local EXPECTED_GAME_SPEC = (INTRO_MODE == "game") and findExpectedGameSpec() or nil
+local MATCHED_LOADER_SPEC = (INTRO_MODE == "loader") and findCurrentSupportedSpec() or nil
+
+local IS_TARGET_SUPPORTED = true
+if INTRO_MODE == "loader" then
+    IS_TARGET_SUPPORTED = (MATCHED_LOADER_SPEC ~= nil)
+elseif INTRO_MODE == "game" then
+    if EXPECTED_GAME_SPEC then
+        IS_TARGET_SUPPORTED = matchesSpec(EXPECTED_GAME_SPEC)
+    else
+        IS_TARGET_SUPPORTED = false
+    end
+end
+
+local function escapeRichText(str)
+    return tostring(str)
+        :gsub("&", "&amp;")
+        :gsub("<", "&lt;")
+        :gsub(">", "&gt;")
+        :gsub('"', "&quot;")
+        :gsub("'", "&apos;")
+end
 
 local CONFIG = {
     Title = "fatality.wtf",
     Subtitle = "Authorized script launcher",
     ButtonTitle = "> Load Fatality.wtf",
-    ButtonDesc = "Initialize loader and verify session",
-    TargetUrl = env.FatalityWtf_LoadUrl
-        or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua",
+    ButtonDesc = (INTRO_MODE == "game" and not IS_TARGET_SUPPORTED and EXPECTED_GAME_SPEC)
+        and ("Requires " .. EXPECTED_GAME_SPEC.Name)
+        or "Initialize loader and verify session",
+    TargetUrl = targetUrl,
 
     Sounds = {
         Enabled = true,
@@ -36,11 +186,10 @@ local CONFIG = {
         },
     },
 
-    CardSize = UDim2.fromOffset(370, 320),
+    CardSize = (INTRO_MODE == "loader") and UDim2.fromOffset(386, 336) or UDim2.fromOffset(370, 320),
     LoaderSize = UDim2.fromOffset(557, 254),
     BlurTarget = 24,
 
-    -- Strictly monochrome black, white & neutral grey palette
     Colors = {
         Bg = Color3.fromRGB(0, 0, 0),
         Surface = Color3.fromRGB(10, 10, 10),
@@ -54,6 +203,8 @@ local CONFIG = {
         Divider = Color3.fromRGB(58, 58, 58),
         GhostLight = Color3.fromRGB(215, 215, 215),
         GhostMid = Color3.fromRGB(130, 130, 130),
+        SupportedGreen = Color3.fromRGB(80, 245, 130),
+        UnsupportedRed = Color3.fromRGB(255, 75, 85),
     },
 }
 
@@ -93,7 +244,7 @@ local function tween(inst, duration, props, style, dir)
     return t
 end
 
--- Root ScreenGui (IgnoreGuiInset + solid black oversized backdrop covers 100% of screen)
+-- Root ScreenGui
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "FatalityWtfIntro"
 screenGui.ResetOnSpawn = false
@@ -119,7 +270,6 @@ backdrop.Active = true
 backdrop.ZIndex = 1
 backdrop.Parent = screenGui
 
--- Opening black flash overlay
 local flashOverlay = Instance.new("Frame")
 flashOverlay.Name = "FlashOverlay"
 flashOverlay.Position = UDim2.fromOffset(-4, -4)
@@ -130,7 +280,6 @@ flashOverlay.BorderSizePixel = 0
 flashOverlay.ZIndex = 50
 flashOverlay.Parent = screenGui
 
--- Main card
 local card = Instance.new("Frame")
 card.Name = "Card"
 card.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -151,7 +300,6 @@ cardStroke.LineJoinMode = Enum.LineJoinMode.Miter
 cardStroke.Transparency = 0
 cardStroke.Parent = card
 
--- Subtle monochrome scanlines
 local scanLayer = Instance.new("Frame")
 scanLayer.Name = "Scanlines"
 scanLayer.Size = UDim2.fromScale(1, 1)
@@ -159,7 +307,7 @@ scanLayer.BackgroundTransparency = 1
 scanLayer.ZIndex = 11
 scanLayer.Parent = card
 
-for y = 0, 320, 6 do
+for y = 0, 340, 6 do
     local line = Instance.new("Frame")
     line.Size = UDim2.new(1, 0, 0, 1)
     line.Position = UDim2.fromOffset(0, y)
@@ -248,7 +396,6 @@ introLayer.BackgroundTransparency = 1
 introLayer.ZIndex = 15
 introLayer.Parent = card
 
--- Monochrome glitch ghost layers for title
 local titleGhostA = makeLabel(
     introLayer, "TitleGhostA",
     UDim2.fromOffset(22, 24), UDim2.fromOffset(250, 24),
@@ -296,7 +443,7 @@ closeStroke.Parent = closeBtn
 
 local headerDivider = Instance.new("Frame")
 headerDivider.Name = "HeaderDivider"
-headerDivider.Position = UDim2.fromOffset(24, 82)
+headerDivider.Position = UDim2.fromOffset(24, 80)
 headerDivider.Size = UDim2.new(1, -48, 0, 1)
 headerDivider.BackgroundColor3 = CONFIG.Colors.Divider
 headerDivider.BackgroundTransparency = 1
@@ -306,30 +453,92 @@ headerDivider.Parent = introLayer
 
 local infoKey1 = makeLabel(
     introLayer, "InfoKey1",
-    UDim2.fromOffset(24, 106), UDim2.fromOffset(90, 16),
+    UDim2.fromOffset(24, 96), UDim2.fromOffset(78, 16),
     "STATUS", 10, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 16
 )
 local infoVal1 = makeLabel(
     introLayer, "InfoVal1",
-    UDim2.fromOffset(114, 106), UDim2.fromOffset(230, 16),
+    UDim2.fromOffset(102, 96), UDim2.new(1, -126, 0, 16),
     "READY", 10, CONFIG.Colors.White, Enum.TextXAlignment.Left, 16
 )
 
 local infoKey2 = makeLabel(
     introLayer, "InfoKey2",
-    UDim2.fromOffset(24, 126), UDim2.fromOffset(90, 16),
+    UDim2.fromOffset(24, 116), UDim2.fromOffset(78, 16),
     "TARGET", 10, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 16
 )
+
 local infoVal2 = makeLabel(
     introLayer, "InfoVal2",
-    UDim2.fromOffset(114, 126), UDim2.fromOffset(230, 16),
-    "fatality.wtf", 10, CONFIG.Colors.Muted, Enum.TextXAlignment.Left, 16
+    UDim2.fromOffset(102, 116), UDim2.new(1, -126, 0, 18),
+    "", 10, CONFIG.Colors.White, Enum.TextXAlignment.Left, 16
 )
+infoVal2.TextTruncate = Enum.TextTruncate.AtEnd
 
--- Single primary action button (pure monochrome)
+local targetGradient = nil
+if INTRO_MODE == "universal" then
+    infoVal2.Text = "Universal"
+    infoVal2.TextColor3 = CONFIG.Colors.White
+    targetGradient = Instance.new("UIGradient")
+    targetGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(38, 195, 95)),
+        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(145, 255, 180)),
+        ColorSequenceKeypoint.new(0.65, Color3.fromRGB(55, 235, 120)),
+        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(38, 195, 95)),
+    })
+    targetGradient.Parent = infoVal2
+
+    -- Live flowing green gradient
+    local gradClock = 0
+    track(RunService.Heartbeat:Connect(function(dt)
+        if not alive or not introLayer.Visible or not targetGradient or not targetGradient.Parent then
+            return
+        end
+        gradClock += dt * 0.75
+        targetGradient.Offset = Vector2.new(((gradClock % 2) - 1), 0)
+    end))
+else
+    infoVal2.RichText = true
+    local safeGameName = escapeRichText(CURRENT_GAME_NAME)
+    if IS_TARGET_SUPPORTED then
+        infoVal2.Text = string.format(
+            '<font color="#D6FFE2">%s</font> <font color="#50F582">[ Supported ]</font>',
+            safeGameName
+        )
+    else
+        infoVal2.Text = string.format(
+            '<font color="#FFD0D2">%s</font> <font color="#FF4B55">[ Not Supported ]</font>',
+            safeGameName
+        )
+    end
+end
+
+-- Supported games list shown cleanly underneath TARGET when running Loader.lua
+local supportedKey, supportedVal
+if INTRO_MODE == "loader" then
+    supportedKey = makeLabel(
+        introLayer, "SupportedKey",
+        UDim2.fromOffset(24, 140), UDim2.new(1, -48, 0, 14),
+        "SUPPORTED GAMES", 9, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 16
+    )
+    local gameNames = {}
+    for _, spec in ipairs(SUPPORTED_GAME_SPECS) do
+        table.insert(gameNames, spec.Name)
+    end
+    supportedVal = makeLabel(
+        introLayer, "SupportedVal",
+        UDim2.fromOffset(24, 155), UDim2.new(1, -48, 0, 26),
+        table.concat(gameNames, "  ·  "), 10, CONFIG.Colors.Muted, Enum.TextXAlignment.Left, 16
+    )
+    supportedVal.TextWrapped = true
+    supportedVal.TextYAlignment = Enum.TextYAlignment.Top
+end
+
+-- Single primary action button
+local loadBtnY = (INTRO_MODE == "loader") and 196 or 178
 local loadBtn = Instance.new("TextButton")
 loadBtn.Name = "LoadFatality"
-loadBtn.Position = UDim2.fromOffset(24, 178)
+loadBtn.Position = UDim2.fromOffset(24, loadBtnY)
 loadBtn.Size = UDim2.new(1, -48, 0, 60)
 loadBtn.BackgroundColor3 = CONFIG.Colors.Surface
 loadBtn.BackgroundTransparency = 1
@@ -592,7 +801,7 @@ local function closeGui()
     morphing = true
     resetGlitchVisuals()
 
-    local d = 0.25
+    local d = 0.22
     tween(blur, d, { Size = 0 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
     tween(backdrop, d, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
     tween(card, d, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
@@ -608,7 +817,7 @@ local function closeGui()
         end
     end
 
-    task.wait(d + 0.05)
+    task.wait(d + 0.04)
     destroyIntro()
 end
 
@@ -689,21 +898,24 @@ local function morphAndLoad()
     morphing = true
     resetGlitchVisuals()
 
-    -- Start downloading fatality.wtf loader in the background immediately
+    -- Start downloading target script in background immediately (only if supported or loader mode)
     local src, srcErr
-    task.spawn(function()
-        local ok, res = pcall(function()
-            return game:HttpGet(CONFIG.TargetUrl)
+    local shouldFetch = (INTRO_MODE ~= "game") or IS_TARGET_SUPPORTED
+    if shouldFetch then
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return game:HttpGet(CONFIG.TargetUrl)
+            end)
+            if ok then
+                src = res
+            else
+                srcErr = res
+            end
         end)
-        if ok then
-            src = res
-        else
-            srcErr = res
-        end
-    end)
+    end
 
     -- Fade out intro content
-    local fOut = 0.18
+    local fOut = 0.16
     for _, v in ipairs(introLayer:GetDescendants()) do
         if v:IsA("TextLabel") or v:IsA("TextButton") then
             tween(v, fOut, { TextTransparency = 1, BackgroundTransparency = 1 })
@@ -719,13 +931,13 @@ local function morphAndLoad()
     introLayer.Visible = false
 
     -- Smoothly morph card into 557x254 loader frame
-    local grow = tween(card, 0.42, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+    local grow = tween(card, 0.36, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
     grow.Completed:Wait()
     if not alive then return end
 
     -- Reveal monochrome loader layer
     loaderLayer.Visible = true
-    local fIn = 0.2
+    local fIn = 0.18
     tween(loaderTitle, fIn, { TextTransparency = 0 })
     tween(loaderTitleBar, fIn, { BackgroundTransparency = 0 })
     tween(loaderBadge, fIn, { TextTransparency = 0 })
@@ -764,7 +976,7 @@ local function morphAndLoad()
         currentStepText = stepText
         loaderStatus.Text = SPINNER[spinIdx] .. " " .. stepText
         task.spawn(function()
-            scrambleText(loaderDetail, detailText, "> ", math.min(0.2, dur * 0.5))
+            scrambleText(loaderDetail, detailText, "> ", math.min(0.18, dur * 0.5))
         end)
 
         local fromPct = progressFill.Size.X.Scale
@@ -784,21 +996,34 @@ local function morphAndLoad()
     end
 
     local steps = {
-        { 0.22, "Initializing runtime...", "allocating ui context", 0.38 },
-        { 0.50, "Checking environment...", "verifying executor api", 0.44 },
-        { 0.78, "Fetching loader...", "downloading fatality.wtf", 0.48 },
-        { 0.92, "Finalizing session...", "preparing execution", 0.36 },
+        { 0.25, "Initializing runtime...", "allocating ui context", 0.30 },
+        { 0.55, "Checking environment...", "verifying executor api", 0.34 },
+        { 0.85, "Fetching script...", "downloading fatality.wtf", 0.38 },
     }
 
     for _, st in ipairs(steps) do
         animateTo(st[1], st[2], st[3], st[4])
         if not alive then return end
-        task.wait(0.06)
+        task.wait(0.04)
+    end
+
+    if not shouldFetch then
+        loading = false
+        loaderStatus.Text = "! Game Not Supported"
+        loaderDetail.Text = EXPECTED_GAME_SPEC
+            and ("> requires " .. EXPECTED_GAME_SPEC.Name)
+            or "> current game is not supported"
+        loaderBadge.Text = "[ BLOCKED ]"
+        loaderPercent.Text = "--"
+        task.wait(1.3)
+        busy = false
+        closeGui()
+        return
     end
 
     -- Wait for background download if still finishing
     while alive and not src and not srcErr do
-        task.wait(0.05)
+        task.wait(0.03)
     end
     if not alive then return end
 
@@ -808,19 +1033,18 @@ local function morphAndLoad()
         loaderStatus.Text = "! Download failed"
         loaderDetail.Text = "> check connection or script url"
         loaderBadge.Text = "[ ERROR ]"
-        task.wait(1.5)
+        task.wait(1.4)
         busy = false
         closeGui()
         return
     end
 
-    animateTo(1.0, "Ready", "launching fatality.wtf", 0.22)
+    animateTo(1.0, "Ready", "launching fatality.wtf", 0.16)
     loading = false
     loaderStatus.Text = "+ Ready"
     loaderBadge.Text = "[ READY ]"
     loaderFooterLeft.Text = "LAUNCHING SCRIPT"
     playSound(CONFIG.Sounds.Hover, 0.16)
-    task.wait(0.2)
 
     local chunk, compileErr = loadstring(src)
     if not chunk then
@@ -828,18 +1052,22 @@ local function morphAndLoad()
         loaderStatus.Text = "! Compile error"
         loaderDetail.Text = "> see console for details"
         loaderBadge.Text = "[ ERROR ]"
-        task.wait(1.5)
+        task.wait(1.4)
         busy = false
         closeGui()
         return
     end
 
-    -- Detect Loader.lua UI appearing so handoff is seamless
+    -- CRITICAL FIX: Drop DisplayOrder immediately so spawned UI renders ON TOP,
+    -- run chunk asynchronously so network calls inside Loader.lua cannot freeze Intro,
+    -- and cap teardown at 0.55s max (zero 12-second stuck-at-100% hang!).
+    screenGui.DisplayOrder = 1
+
     local handed = false
     local function watchParent(p)
         if not p then return end
         track(p.ChildAdded:Connect(function(c)
-            if c:IsA("ScreenGui") and c ~= screenGui and c.DisplayOrder >= 999999 then
+            if c:IsA("ScreenGui") and c ~= screenGui then
                 handed = true
             end
         end))
@@ -855,17 +1083,20 @@ local function morphAndLoad()
     end
 
     task.spawn(function()
-        local t0 = tick()
-        while alive and not handed and tick() - t0 < 12 do
-            task.wait(0.05)
+        local ok, runErr = pcall(chunk)
+        if not ok then
+            warn("[fatality.wtf] Runtime error: " .. tostring(runErr))
         end
-        task.wait(0.2)
-        destroyIntro()
     end)
 
-    local ok, runErr = pcall(chunk)
-    if not ok then
-        warn("[fatality.wtf] Runtime error: " .. tostring(runErr))
+    local tWait = tick()
+    while alive and not handed and tick() - tWait < 0.55 do
+        task.wait(0.03)
+    end
+
+    if alive then
+        busy = false
+        closeGui()
     end
 end
 
@@ -892,7 +1123,7 @@ task.spawn(function()
     end
 end)
 
--- Fast opening intro (~0.8s total) with instant solid black full-screen cover
+-- Fast opening intro (~0.75s total) with instant solid black full-screen cover
 local function playIntro()
     blur.Size = CONFIG.BlurTarget
     backdrop.BackgroundTransparency = 0
@@ -908,30 +1139,32 @@ local function playIntro()
     end
     resetGlitchVisuals()
 
-    tween(flashOverlay, 0.22, { BackgroundTransparency = 1 })
+    tween(flashOverlay, 0.20, { BackgroundTransparency = 1 })
 
-    task.wait(0.10)
-    tween(titleLabel, 0.22, { TextTransparency = 0 })
-    tween(subtitleLabel, 0.22, { TextTransparency = 0 })
-    tween(closeBtn, 0.22, { TextTransparency = 0 })
-    tween(closeStroke, 0.22, { Transparency = 0.2 })
-    tween(headerDivider, 0.22, { BackgroundTransparency = 0 })
+    task.wait(0.08)
+    tween(titleLabel, 0.20, { TextTransparency = 0 })
+    tween(subtitleLabel, 0.20, { TextTransparency = 0 })
+    tween(closeBtn, 0.20, { TextTransparency = 0 })
+    tween(closeStroke, 0.20, { Transparency = 0.2 })
+    tween(headerDivider, 0.20, { BackgroundTransparency = 0 })
 
-    task.wait(0.10)
-    tween(infoKey1, 0.22, { TextTransparency = 0 })
-    tween(infoVal1, 0.22, { TextTransparency = 0 })
-    tween(infoKey2, 0.22, { TextTransparency = 0 })
-    tween(infoVal2, 0.22, { TextTransparency = 0 })
+    task.wait(0.08)
+    tween(infoKey1, 0.20, { TextTransparency = 0 })
+    tween(infoVal1, 0.20, { TextTransparency = 0 })
+    tween(infoKey2, 0.20, { TextTransparency = 0 })
+    tween(infoVal2, 0.20, { TextTransparency = 0 })
+    if supportedKey then tween(supportedKey, 0.20, { TextTransparency = 0 }) end
+    if supportedVal then tween(supportedVal, 0.20, { TextTransparency = 0 }) end
 
-    tween(loadBtn, 0.24, { BackgroundTransparency = 0 })
-    tween(loadStroke, 0.24, { Transparency = 0.4 })
-    tween(loadAccentBar, 0.24, { BackgroundTransparency = 0.2 })
-    tween(loadTitle, 0.24, { TextTransparency = 0 })
-    tween(loadDesc, 0.24, { TextTransparency = 0 })
+    tween(loadBtn, 0.22, { BackgroundTransparency = 0 })
+    tween(loadStroke, 0.22, { Transparency = 0.4 })
+    tween(loadAccentBar, 0.22, { BackgroundTransparency = 0.2 })
+    tween(loadTitle, 0.22, { TextTransparency = 0 })
+    tween(loadDesc, 0.22, { TextTransparency = 0 })
 
-    tween(footerDivider, 0.22, { BackgroundTransparency = 0 })
-    tween(footerLeft, 0.22, { TextTransparency = 0 })
-    tween(footerRight, 0.22, { TextTransparency = 0 })
+    tween(footerDivider, 0.20, { BackgroundTransparency = 0 })
+    tween(footerLeft, 0.20, { TextTransparency = 0 })
+    tween(footerRight, 0.20, { TextTransparency = 0 })
 
     task.wait(0.22)
     if alive then
