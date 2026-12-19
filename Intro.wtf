@@ -51,11 +51,11 @@ local SUPPORTED_GAME_SPECS = {
 
 local targetUrl = env.FatalityWtf_LoadUrl
     or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
-local explicitMode = explicitMode
-local explicitGameName = explicitGameName
+local explicitMode = env.FatalityWtf_Mode
+local explicitGameName = env.FatalityWtf_GameName
 local onLoadCallback = (type(env.FatalityWtf_OnLoadCallback) == "function") and env.FatalityWtf_OnLoadCallback or nil
-explicitMode = nil
-explicitGameName = nil
+env.FatalityWtf_Mode = nil
+env.FatalityWtf_GameName = nil
 env.FatalityWtf_LoadUrl = nil
 env.FatalityWtf_OnLoadCallback = nil
 
@@ -485,23 +485,25 @@ infoVal2.TextTruncate = Enum.TextTruncate.AtEnd
 local targetGradient = nil
 if INTRO_MODE == "universal" then
     infoVal2.Text = "Universal"
+    infoVal2.Size = UDim2.fromOffset(0, 18)
+    infoVal2.AutomaticSize = Enum.AutomaticSize.X
     infoVal2.TextColor3 = CONFIG.Colors.White
     targetGradient = Instance.new("UIGradient")
     targetGradient.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(38, 195, 95)),
-        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(145, 255, 180)),
-        ColorSequenceKeypoint.new(0.65, Color3.fromRGB(55, 235, 120)),
-        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(38, 195, 95)),
+        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(22, 165, 72)),
+        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(165, 255, 195)),
+        ColorSequenceKeypoint.new(0.65, Color3.fromRGB(55, 240, 115)),
+        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(22, 165, 72)),
     })
     targetGradient.Parent = infoVal2
 
-    -- Live flowing green gradient
+    -- Live flowing green gradient tightly across "Universal"
     local gradClock = 0
     track(RunService.Heartbeat:Connect(function(dt)
         if not alive or not introLayer.Visible or not targetGradient or not targetGradient.Parent then
             return
         end
-        gradClock += dt * 0.75
+        gradClock += dt * 1.15
         targetGradient.Offset = Vector2.new(((gradClock % 2) - 1), 0)
     end))
 else
