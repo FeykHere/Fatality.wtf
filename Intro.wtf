@@ -51,10 +51,17 @@ local SUPPORTED_GAME_SPECS = {
 
 local targetUrl = env.FatalityWtf_LoadUrl
     or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
+local explicitMode = explicitMode
+local explicitGameName = explicitGameName
+local onLoadCallback = (type(env.FatalityWtf_OnLoadCallback) == "function") and env.FatalityWtf_OnLoadCallback or nil
+explicitMode = nil
+explicitGameName = nil
+env.FatalityWtf_LoadUrl = nil
+env.FatalityWtf_OnLoadCallback = nil
 
 local function detectMode(urlStr)
-    if type(env.FatalityWtf_Mode) == "string" then
-        local m = string.lower(env.FatalityWtf_Mode)
+    if type(explicitMode) == "string" then
+        local m = string.lower(explicitMode)
         if m == "universal" or m == "loader" or m == "game" then
             return m
         end
@@ -108,16 +115,16 @@ local function matchesSpec(spec)
 end
 
 local function findExpectedGameSpec()
-    if type(env.FatalityWtf_GameName) == "string" and env.FatalityWtf_GameName ~= "" then
-        local want = string.lower(env.FatalityWtf_GameName)
+    if type(explicitGameName) == "string" and explicitGameName ~= "" then
+        local want = string.lower(explicitGameName)
         for _, spec in ipairs(SUPPORTED_GAME_SPECS) do
             if string.lower(spec.Name) == want or string.find(string.lower(spec.File), want, 1, true) then
                 return spec
             end
         end
         return {
-            Name = env.FatalityWtf_GameName,
-            Keywords = { env.FatalityWtf_GameName },
+            Name = explicitGameName,
+            Keywords = { explicitGameName },
         }
     end
     local lowerUrl = string.lower(tostring(targetUrl or ""))
@@ -898,10 +905,10 @@ local function morphAndLoad()
     morphing = true
     resetGlitchVisuals()
 
-    -- Start downloading target script in background immediately (only if supported or loader mode)
+    -- Start downloading target script in background only if no inline callback was supplied
     local src, srcErr
-    local shouldFetch = (INTRO_MODE ~= "game") or IS_TARGET_SUPPORTED
-    if shouldFetch then
+    local shouldRun = (INTRO_MODE ~= "game") or IS_TARGET_SUPPORTED
+    if shouldRun and not onLoadCallback then
         task.spawn(function()
             local ok, res = pcall(function()
                 return game:HttpGet(CONFIG.TargetUrl)
@@ -1007,7 +1014,7 @@ local function morphAndLoad()
         task.wait(0.04)
     end
 
-    if not shouldFetch then
+    if not shouldRun then
         loading = false
         loaderStatus.Text = "! Game Not Supported"
         loaderDetail.Text = EXPECTED_GAME_SPEC
@@ -1021,22 +1028,39 @@ local function morphAndLoad()
         return
     end
 
-    -- Wait for background download if still finishing
-    while alive and not src and not srcErr do
-        task.wait(0.03)
-    end
-    if not alive then return end
+    local chunk = onLoadCallback
+    if not chunk then
+        -- Wait for background download if still finishing
+        while alive and not src and not srcErr do
+            task.wait(0.03)
+        end
+        if not alive then return end
 
-    if srcErr or type(src) ~= "string" or #src == 0 then
-        loading = false
-        warn("[fatality.wtf] Download failed: " .. tostring(srcErr))
-        loaderStatus.Text = "! Download failed"
-        loaderDetail.Text = "> check connection or script url"
-        loaderBadge.Text = "[ ERROR ]"
-        task.wait(1.4)
-        busy = false
-        closeGui()
-        return
+        if srcErr or type(src) ~= "string" or #src == 0 then
+            loading = false
+            warn("[fatality.wtf] Download failed: " .. tostring(srcErr))
+            loaderStatus.Text = "! Download failed"
+            loaderDetail.Text = "> check connection or script url"
+            loaderBadge.Text = "[ ERROR ]"
+            task.wait(1.4)
+            busy = false
+            closeGui()
+            return
+        end
+
+        local compileErr
+        chunk, compileErr = loadstring(src)
+        if not chunk then
+            loading = false
+            warn("[fatality.wtf] Compile error: " .. tostring(compileErr))
+            loaderStatus.Text = "! Compile error"
+            loaderDetail.Text = "> see console for details"
+            loaderBadge.Text = "[ ERROR ]"
+            task.wait(1.4)
+            busy = false
+            closeGui()
+            return
+        end
     end
 
     animateTo(1.0, "Ready", "launching fatality.wtf", 0.16)
@@ -1046,21 +1070,8 @@ local function morphAndLoad()
     loaderFooterLeft.Text = "LAUNCHING SCRIPT"
     playSound(CONFIG.Sounds.Hover, 0.16)
 
-    local chunk, compileErr = loadstring(src)
-    if not chunk then
-        warn("[fatality.wtf] Compile error: " .. tostring(compileErr))
-        loaderStatus.Text = "! Compile error"
-        loaderDetail.Text = "> see console for details"
-        loaderBadge.Text = "[ ERROR ]"
-        task.wait(1.4)
-        busy = false
-        closeGui()
-        return
-    end
-
-    -- CRITICAL FIX: Drop DisplayOrder immediately so spawned UI renders ON TOP,
-    -- run chunk asynchronously so network calls inside Loader.lua cannot freeze Intro,
-    -- and cap teardown at 0.55s max (zero 12-second stuck-at-100% hang!).
+    -- Drop DisplayOrder immediately so spawned UI renders ON TOP,
+    -- run chunk asynchronously, and cap teardown at 0.55s max (no 100% hang).
     screenGui.DisplayOrder = 1
 
     local handed = false
@@ -1080,6 +1091,15 @@ local function morphAndLoad()
     if lp then
         local pg = lp:FindFirstChildOfClass("PlayerGui")
         if pg then watchParent(pg) end
+    end
+
+    if not onLoadCallback then
+        env.FatalityWtf_BypassIntroOnce = true
+        task.delay(2.0, function()
+            if env.FatalityWtf_BypassIntroOnce then
+                env.FatalityWtf_BypassIntroOnce = nil
+            end
+        end)
     end
 
     task.spawn(function()

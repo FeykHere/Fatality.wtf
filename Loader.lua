@@ -1,3 +1,4 @@
+local function __FatalityRunLoaderBody()
 --// Fatality.wtf Loader (FlowAuth Auth + Universe ID Gate + Individual Game Guard + Black-Themed Animated White-Glow Key System UI)
 --// LOADER_V23_RTA51_CLEAN
 
@@ -483,6 +484,7 @@ local function __CoreXYZ_RunGateway()
 				rawset(_G, "_bsdata0", nil)
 				_bsdata0 = nil
 				envTbl.__CoreXYZ_MainLoaderVerified = true
+				envTbl.FatalityWtf_BypassIntroOnce = true
 				envTbl.__CoreXYZ_AuthAborted = false
 			end)
 			if type(activeKey) == "string" and activeKey ~= "" then
@@ -1905,3 +1907,26 @@ if not isSubGatewayCall and type(envTbl.__CoreXYZ_LaunchGame) == "function" then
 	envTbl.__CoreXYZ_LaunchGame()
 end
 
+
+end
+
+local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
+if __fEnv.FatalityWtf_BypassIntroOnce or type(__fEnv.__CoreXYZ_IndividualGameSpec) == "table" or __fEnv.__CoreXYZ_InPreInit == true then
+	__fEnv.FatalityWtf_BypassIntroOnce = nil
+	__FatalityRunLoaderBody()
+else
+	__fEnv.FatalityWtf_Mode = "loader"
+	__fEnv.FatalityWtf_OnLoadCallback = __FatalityRunLoaderBody
+	local __okI, __introFn = pcall(function()
+		return loadstring(game:HttpGet("https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"))
+	end)
+	if __okI and type(__introFn) == "function" then
+		local __okR, __errR = pcall(__introFn)
+		if not __okR then
+			warn("[fatality.wtf] Intro error:", __errR)
+			__FatalityRunLoaderBody()
+		end
+	else
+		__FatalityRunLoaderBody()
+	end
+end

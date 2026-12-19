@@ -1,3 +1,4 @@
+local function __FatalityRunScriptBody()
 --[=[
     FATALITY.WTF | UNIVERSAL ROBLOX LUA SCRIPT (V5.1 ONESHOT PRODUCTION RELEASE)
     Theme: Pure Black & White Monochrome (With Full RGB & Theme Freedom in Settings)
@@ -14508,3 +14509,27 @@ task.spawn(function()
     launchMainHub()
 end)
 end)
+
+end
+
+local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
+if __fEnv.FatalityWtf_BypassIntroOnce then
+    __fEnv.FatalityWtf_BypassIntroOnce = nil
+    __FatalityRunScriptBody()
+else
+    __fEnv.FatalityWtf_Mode = "game"
+    __fEnv.FatalityWtf_GameName = "One Shot"
+    __fEnv.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    local __okI, __introFn = pcall(function()
+        return loadstring(game:HttpGet("https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"))
+    end)
+    if __okI and type(__introFn) == "function" then
+        local __okR, __errR = pcall(__introFn)
+        if not __okR then
+            warn("[fatality.wtf] Intro error:", __errR)
+            __FatalityRunScriptBody()
+        end
+    else
+        __FatalityRunScriptBody()
+    end
+end
