@@ -646,6 +646,9 @@ local State = {
     originalBodyColors = nil,
     appliedLimitedInstances = {},
     appliedLimitedFaceSaved = nil,
+    limitedAssetCache = {},
+    limitedLoadToken = 0,
+    stealLoadToken = 0,
     selfChamsCache = setmetatable({}, { __mode = "k" }),
     toolVisualsCache = setmetatable({}, { __mode = "k" }),
     clearedAtmosphereCache = setmetatable({}, { __mode = "k" }),
@@ -12657,6 +12660,35 @@ local LIMITED_CATALOG = {
     ["Prankster"] = { Id = 20052135, Kind = "Face" },
 }
 
+local ATTACHMENT_FALLBACK_MAP = {
+    HatAttachment = { "Head" },
+    HairAttachment = { "Head" },
+    FaceFrontAttachment = { "Head" },
+    FaceCenterAttachment = { "Head" },
+    NeckAttachment = { "UpperTorso", "Torso", "Head" },
+    LeftShoulderAttachment = { "LeftUpperArm", "Left Arm", "UpperTorso", "Torso" },
+    RightShoulderAttachment = { "RightUpperArm", "Right Arm", "UpperTorso", "Torso" },
+    LeftCollarAttachment = { "UpperTorso", "Torso", "LeftUpperArm", "Left Arm" },
+    RightCollarAttachment = { "UpperTorso", "Torso", "RightUpperArm", "Right Arm" },
+    BodyFrontAttachment = { "UpperTorso", "Torso" },
+    BodyBackAttachment = { "UpperTorso", "Torso" },
+    WaistCenterAttachment = { "LowerTorso", "UpperTorso", "Torso" },
+    WaistBackAttachment = { "LowerTorso", "UpperTorso", "Torso" },
+    WaistFrontAttachment = { "LowerTorso", "UpperTorso", "Torso" },
+    RootAttachment = { "LowerTorso", "Torso", "HumanoidRootPart" },
+}
+
+local ASSET_TYPE_DESC_PROP = {
+    [8] = "HatAccessory",
+    [41] = "HairAccessory",
+    [42] = "FaceAccessory",
+    [43] = "NeckAccessory",
+    [44] = "ShouldersAccessory",
+    [45] = "FrontAccessory",
+    [46] = "BackAccessory",
+    [47] = "WaistAccessory",
+}
+
 local function loadAssetObjectsSafe(assetId)
     local loaded = {}
     pcall(function()
@@ -12687,52 +12719,154 @@ local function loadAssetObjectsSafe(assetId)
     return loaded
 end
 
-local function attachAccessoryToChar(char, hum, accObj)
-    if not char or not accObj then return nil end
-    local clone = accObj:Clone()
-    clone:SetAttribute("CoreXYZ_CustomLimited", true)
-    local attached = false
-    if hum then
-        attached = pcall(function()
-            hum:AddAccessory(clone)
-        end)
-    end
-    if not attached or not clone.Parent then
-        clone.Parent = char
-        local handle = clone:FindFirstChild("Handle")
-        if handle and handle:IsA("BasePart") then
-            handle.CanCollide = false
-            handle.Massless = true
-            local accAtt = handle:FindFirstChildWhichIsA("Attachment")
-            local targetPart = nil
-            local charAtt = nil
-            if accAtt then
-                for _, desc in ipairs(char:GetDescendants()) do
-                    if desc:IsA("Attachment") and desc.Name == accAtt.Name and not desc:IsDescendantOf(clone) then
-                        charAtt = desc
-                        targetPart = desc.Parent
+local function findCharAttachmentAndPart(char, attName)
+    if not char then return nil, nil end
+    if type(attName) == "string" and attName ~= "" then
+        for _, desc in ipairs(char:GetDescendants()) do
+            if desc:IsA("Attachment") and desc.Name == attName and desc.Parent and desc.Parent:IsA("BasePart") then
+                local insideAcc = false
+                local p = desc.Parent
+                while p and p ~= char do
+                    if p:IsA("Accessory") then
+                        insideAcc = true
                         break
                     end
+                    p = p.Parent
+                end
+                if not insideAcc then
+                    return desc, desc.Parent
                 end
             end
-            if not targetPart then
-                targetPart = char:FindFirstChild("Head") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
-            end
-            if targetPart and targetPart:IsA("BasePart") then
-                if charAtt and accAtt then
-                    handle.CFrame = targetPart.CFrame * charAtt.CFrame * accAtt.CFrame:Inverse()
-                else
-                    handle.CFrame = targetPart.CFrame
+        end
+        local fallbackNames = ATTACHMENT_FALLBACK_MAP[attName]
+        if fallbackNames then
+            for _, partName in ipairs(fallbackNames) do
+                local part = char:FindFirstChild(partName)
+                if part and part:IsA("BasePart") then
+                    return nil, part
                 end
-                local weld = Instance.new("WeldConstraint")
-                weld.Name = "CoreXYZ_LimitedWeld"
-                weld.Part0 = targetPart
-                weld.Part1 = handle
-                weld.Parent = handle
             end
         end
     end
+    local head = char:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then
+        return nil, head
+    end
+    local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+    if torso and torso:IsA("BasePart") then
+        return nil, torso
+    end
+    return nil, nil
+end
+
+local function attachAccessoryToChar(char, hum, accObj, isCustomLimited)
+    if not char or not accObj then return nil end
+    local prevArch = accObj.Archivable
+    accObj.Archivable = true
+    local okClone, clone = pcall(function()
+        return accObj:Clone()
+    end)
+    accObj.Archivable = prevArch
+    if not okClone or not clone then return nil end
+
+    clone.Archivable = true
+    if isCustomLimited then
+        clone:SetAttribute("CoreXYZ_CustomLimited", true)
+    else
+        clone:SetAttribute("CoreXYZ_StolenAccessory", true)
+    end
+
+    -- Clean any scripts, stale welds, or joints pointing to a temporary source rig
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("BaseScript") or d:IsA("LocalScript") or d:IsA("Script") or d:IsA("Sound") then
+            pcall(function() d:Destroy() end)
+        elseif d:IsA("Weld") or d:IsA("WeldConstraint") or d:IsA("Motor6D") or d:IsA("ManualWeld") or d:IsA("Snap") then
+            pcall(function() d:Destroy() end)
+        end
+    end
+
+    local handle = clone:FindFirstChild("Handle")
+    if handle and handle:IsA("BasePart") then
+        handle.Anchored = false
+        handle.CanCollide = false
+        handle.CanTouch = false
+        handle.CanQuery = false
+        handle.Massless = true
+        pcall(function()
+            handle.AssemblyLinearVelocity = Vector3.zero
+            handle.AssemblyAngularVelocity = Vector3.zero
+        end)
+
+        local isLayered = (handle:FindFirstChildWhichIsA("WrapLayer") ~= nil)
+        if isLayered and hum and char:FindFirstChild("UpperTorso") then
+            local okAdd = pcall(function()
+                hum:AddAccessory(clone)
+            end)
+            if okAdd and clone.Parent == char then
+                local existingWeld = handle:FindFirstChild("AccessoryWeld")
+                if existingWeld and existingWeld:IsA("JointInstance") and existingWeld.Part0 and existingWeld.Part0:IsDescendantOf(char) then
+                    return clone
+                end
+            end
+        end
+
+        local accAtt = nil
+        local charAtt = nil
+        local targetPart = nil
+        for _, child in ipairs(handle:GetChildren()) do
+            if child:IsA("Attachment") then
+                local foundCharAtt, foundPart = findCharAttachmentAndPart(char, child.Name)
+                if foundCharAtt and foundPart then
+                    accAtt = child
+                    charAtt = foundCharAtt
+                    targetPart = foundPart
+                    break
+                elseif not targetPart and foundPart then
+                    accAtt = child
+                    targetPart = foundPart
+                end
+            end
+        end
+        if not targetPart then
+            local _, foundPart = findCharAttachmentAndPart(char, nil)
+            targetPart = foundPart
+        end
+
+        clone.Parent = char
+        if targetPart and targetPart:IsA("BasePart") then
+            local c0 = charAtt and charAtt.CFrame or CFrame.new()
+            local c1 = accAtt and accAtt.CFrame or CFrame.new()
+            pcall(function()
+                handle.CFrame = targetPart.CFrame * c0 * c1:Inverse()
+            end)
+            local weld = Instance.new("Weld")
+            weld.Name = "AccessoryWeld"
+            weld.Part0 = targetPart
+            weld.Part1 = handle
+            weld.C0 = c0
+            weld.C1 = c1
+            weld.Parent = handle
+        end
+    else
+        clone.Parent = char
+    end
     return clone
+end
+
+local function applyFaceTextureToChar(char, tex)
+    if not char or type(tex) ~= "string" or tex == "" then return end
+    local head = char:FindFirstChild("Head")
+    if not head or not head:IsA("BasePart") then return end
+    local faceDecal = head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal")
+    if not faceDecal then
+        faceDecal = Instance.new("Decal")
+        faceDecal.Name = "face"
+        faceDecal.Face = Enum.NormalId.Front
+        faceDecal.Parent = head
+    end
+    if faceDecal and faceDecal:IsA("Decal") then
+        pcall(function() faceDecal.Texture = tex end)
+    end
 end
 
 local function clearAppliedLimiteds()
@@ -12742,7 +12876,6 @@ local function clearAppliedLimiteds()
         end
     end
     table.clear(State.appliedLimitedInstances)
-
     local char = LocalPlayer and LocalPlayer.Character
     if char then
         for _, ch in ipairs(char:GetChildren()) do
@@ -12751,11 +12884,7 @@ local function clearAppliedLimiteds()
             end
         end
         if State.appliedLimitedFaceSaved ~= nil then
-            local head = char:FindFirstChild("Head")
-            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
-            if faceDecal and faceDecal:IsA("Decal") then
-                pcall(function() faceDecal.Texture = State.appliedLimitedFaceSaved end)
-            end
+            applyFaceTextureToChar(char, State.appliedLimitedFaceSaved)
             State.appliedLimitedFaceSaved = nil
         end
     else
@@ -12763,7 +12892,129 @@ local function clearAppliedLimiteds()
     end
 end
 
+local function loadLimitedEntryAsync(entry)
+    if not entry or not entry.Id then return nil end
+    local assetId = tonumber(entry.Id)
+    if not assetId then return nil end
+
+    local cached = State.limitedAssetCache[assetId]
+    if cached then
+        return cached
+    end
+
+    if entry.Kind == "Face" then
+        local faceTex = nil
+        pcall(function()
+            local d = Instance.new("HumanoidDescription")
+            d.Face = assetId
+            local model = Players:CreateHumanoidModelFromDescription(d, Enum.HumanoidRigType.R15)
+            d:Destroy()
+            if model then
+                local h = model:FindFirstChild("Head")
+                local fd = h and (h:FindFirstChild("face") or h:FindFirstChildOfClass("Decal"))
+                if fd and fd:IsA("Decal") and type(fd.Texture) == "string" and fd.Texture ~= "" then
+                    faceTex = fd.Texture
+                end
+                model:Destroy()
+            end
+        end)
+        if not faceTex then
+            local objs = loadAssetObjectsSafe(assetId)
+            for _, obj in ipairs(objs) do
+                if obj:IsA("Decal") and type(obj.Texture) == "string" and obj.Texture ~= "" then
+                    faceTex = obj.Texture
+                else
+                    local fd = obj:FindFirstChildWhichIsA("Decal", true)
+                    if fd and type(fd.Texture) == "string" and fd.Texture ~= "" then
+                        faceTex = fd.Texture
+                    end
+                end
+                pcall(function() obj:Destroy() end)
+            end
+        end
+        if not faceTex then
+            faceTex = "rbxthumb://type=Asset&id=" .. tostring(assetId) .. "&w=420&h=420"
+        end
+        local res = { Kind = "Face", Texture = faceTex }
+        State.limitedAssetCache[assetId] = res
+        return res
+    end
+
+    -- Accessory Limited: use async MarketplaceService + Players:CreateHumanoidModelFromDescription (zero main-thread freeze)
+    local propName = "HatAccessory"
+    pcall(function()
+        local MarketplaceSvc = safeGetService("MarketplaceService")
+        if MarketplaceSvc then
+            local info = MarketplaceSvc:GetProductInfo(assetId)
+            if info and info.AssetTypeId and ASSET_TYPE_DESC_PROP[info.AssetTypeId] then
+                propName = ASSET_TYPE_DESC_PROP[info.AssetTypeId]
+            end
+        end
+    end)
+
+    local accTemplate = nil
+    local function tryBuildFromDescProp(pName)
+        local builtAcc = nil
+        pcall(function()
+            local d = Instance.new("HumanoidDescription")
+            d[pName] = tostring(assetId)
+            local model = Players:CreateHumanoidModelFromDescription(d, Enum.HumanoidRigType.R15)
+            d:Destroy()
+            if model then
+                for _, ch in ipairs(model:GetChildren()) do
+                    if ch:IsA("Accessory") then
+                        ch.Archivable = true
+                        builtAcc = ch:Clone()
+                        break
+                    end
+                end
+                model:Destroy()
+            end
+        end)
+        return builtAcc
+    end
+
+    accTemplate = tryBuildFromDescProp(propName)
+    if not accTemplate and propName ~= "HatAccessory" then
+        accTemplate = tryBuildFromDescProp("HatAccessory")
+    end
+    if not accTemplate then
+        for _, fallbackProp in ipairs({ "FaceAccessory", "BackAccessory", "NeckAccessory", "ShouldersAccessory", "HairAccessory", "WaistAccessory", "FrontAccessory" }) do
+            if fallbackProp ~= propName then
+                accTemplate = tryBuildFromDescProp(fallbackProp)
+                if accTemplate then break end
+            end
+        end
+    end
+    if not accTemplate then
+        local objs = loadAssetObjectsSafe(assetId)
+        for _, obj in ipairs(objs) do
+            if obj:IsA("Accessory") then
+                obj.Archivable = true
+                accTemplate = obj:Clone()
+            else
+                local nested = obj:FindFirstChildWhichIsA("Accessory", true)
+                if nested then
+                    nested.Archivable = true
+                    accTemplate = nested:Clone()
+                end
+            end
+            pcall(function() obj:Destroy() end)
+            if accTemplate then break end
+        end
+    end
+
+    if accTemplate then
+        local res = { Kind = "Accessory", Template = accTemplate }
+        State.limitedAssetCache[assetId] = res
+        return res
+    end
+    return nil
+end
+
 local function applyLimitedSelection(name)
+    State.limitedLoadToken = (State.limitedLoadToken or 0) + 1
+    local myToken = State.limitedLoadToken
     clearAppliedLimiteds()
     if not name or name == "None" then
         if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
@@ -12778,58 +13029,30 @@ local function applyLimitedSelection(name)
     if not char or not hum then return end
 
     task.spawn(function()
-        local objs = loadAssetObjectsSafe(entry.Id)
-        if not char.Parent or ConfigState.SelectedLimited ~= name then return end
-
-        if entry.Kind == "Face" then
+        local loaded = loadLimitedEntryAsync(entry)
+        if myToken ~= State.limitedLoadToken or not char.Parent or ConfigState.SelectedLimited ~= name then
+            return
+        end
+        if not loaded then
+            return
+        end
+        if loaded.Kind == "Face" and loaded.Texture then
             local head = char:FindFirstChild("Head")
             local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
-            local newTex = nil
-            for _, obj in ipairs(objs) do
-                if obj:IsA("Decal") then
-                    newTex = obj.Texture
-                    break
-                else
-                    local d = obj:FindFirstChildWhichIsA("Decal", true)
-                    if d then
-                        newTex = d.Texture
-                        break
-                    end
-                end
+            if faceDecal and faceDecal:IsA("Decal") and State.appliedLimitedFaceSaved == nil then
+                State.appliedLimitedFaceSaved = faceDecal.Texture
             end
-            if not newTex then
-                newTex = "rbxthumb://type=Asset&id=" .. tostring(entry.Id) .. "&w=420&h=420"
-            end
-            if faceDecal and faceDecal:IsA("Decal") then
-                if State.appliedLimitedFaceSaved == nil then
-                    State.appliedLimitedFaceSaved = faceDecal.Texture
-                end
-                pcall(function() faceDecal.Texture = newTex end)
-            end
-        else
-            for _, obj in ipairs(objs) do
-                if obj:IsA("Accessory") then
-                    local added = attachAccessoryToChar(char, hum, obj)
-                    if added then
-                        table.insert(State.appliedLimitedInstances, added)
-                    end
-                else
-                    local nestedAcc = obj:FindFirstChildWhichIsA("Accessory", true)
-                    if nestedAcc then
-                        local added = attachAccessoryToChar(char, hum, nestedAcc)
-                        if added then
-                            table.insert(State.appliedLimitedInstances, added)
-                        end
-                    end
-                end
-                pcall(function() obj:Destroy() end)
+            applyFaceTextureToChar(char, loaded.Texture)
+        elseif loaded.Kind == "Accessory" and loaded.Template then
+            local added = attachAccessoryToChar(char, hum, loaded.Template, true)
+            if added then
+                table.insert(State.appliedLimitedInstances, added)
             end
         end
-
         if ConfigState.Headless then applyHeadless(true) end
         if ConfigState.Korblox then applyKorblox(true) end
         if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
-            pcall(UI.HomeAvatarCtrl.RefreshClone)
+            task.defer(function() pcall(UI.HomeAvatarCtrl.RefreshClone) end)
         end
     end)
 end
@@ -12863,7 +13086,13 @@ local function captureOriginalAvatarState(char, hum)
         for _, ch in ipairs(char:GetChildren()) do
             if ch:IsA("Accessory") and not ch:GetAttribute("CoreXYZ_CustomLimited") then
                 pcall(function()
-                    table.insert(State.originalSavedAccessories, ch:Clone())
+                    local prevArch = ch.Archivable
+                    ch.Archivable = true
+                    local cl = ch:Clone()
+                    ch.Archivable = prevArch
+                    if cl then
+                        table.insert(State.originalSavedAccessories, cl)
+                    end
                 end)
             end
         end
@@ -12871,9 +13100,15 @@ local function captureOriginalAvatarState(char, hum)
     if State.originalSavedClothes == nil and char then
         State.originalSavedClothes = {}
         for _, ch in ipairs(char:GetChildren()) do
-            if ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") then
+            if ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") or ch:IsA("CharacterMesh") then
                 pcall(function()
-                    table.insert(State.originalSavedClothes, ch:Clone())
+                    local prevArch = ch.Archivable
+                    ch.Archivable = true
+                    local cl = ch:Clone()
+                    ch.Archivable = prevArch
+                    if cl then
+                        table.insert(State.originalSavedClothes, cl)
+                    end
                 end)
             end
         end
@@ -12881,7 +13116,10 @@ local function captureOriginalAvatarState(char, hum)
     if State.originalBodyColors == nil and char then
         local bc = char:FindFirstChildOfClass("BodyColors")
         if bc then
+            local prevArch = bc.Archivable
+            bc.Archivable = true
             State.originalBodyColors = bc:Clone()
+            bc.Archivable = prevArch
         end
     end
     if State.originalFaceTexture == nil and char then
@@ -12893,127 +13131,181 @@ local function captureOriginalAvatarState(char, hum)
     end
 end
 
-local function applyDescriptionNoAnimations(char, hum, rawDesc)
+local function clearCurrentCharacterVisuals(char)
+    if not char then return end
+    for _, ch in ipairs(char:GetChildren()) do
+        if (ch:IsA("Accessory") and not ch:GetAttribute("CoreXYZ_CustomLimited"))
+            or ch:IsA("Shirt")
+            or ch:IsA("Pants")
+            or ch:IsA("ShirtGraphic")
+            or (ch:IsA("CharacterMesh") and ch.Name ~= "KorbloxCharacterMesh")
+        then
+            pcall(function() ch:Destroy() end)
+        end
+    end
+end
+
+local function applyBodyColorsFromSource(char, srcBc, desc)
+    local bc = char:FindFirstChildOfClass("BodyColors") or Instance.new("BodyColors", char)
+    local hCol = (srcBc and srcBc.HeadColor3) or (desc and desc.HeadColor)
+    local tCol = (srcBc and srcBc.TorsoColor3) or (desc and desc.TorsoColor)
+    local laCol = (srcBc and srcBc.LeftArmColor3) or (desc and desc.LeftArmColor)
+    local raCol = (srcBc and srcBc.RightArmColor3) or (desc and desc.RightArmColor)
+    local llCol = (srcBc and srcBc.LeftLegColor3) or (desc and desc.LeftLegColor)
+    local rlCol = (srcBc and srcBc.RightLegColor3) or (desc and desc.RightLegColor)
+    pcall(function()
+        if hCol then bc.HeadColor3 = hCol end
+        if tCol then bc.TorsoColor3 = tCol end
+        if laCol then bc.LeftArmColor3 = laCol end
+        if raCol then bc.RightArmColor3 = raCol end
+        if llCol then bc.LeftLegColor3 = llCol end
+        if rlCol then bc.RightLegColor3 = rlCol end
+    end)
+    local partColorMap = {
+        Head = hCol,
+        Torso = tCol, UpperTorso = tCol, LowerTorso = tCol,
+        ["Left Arm"] = laCol, LeftUpperArm = laCol, LeftLowerArm = laCol, LeftHand = laCol,
+        ["Right Arm"] = raCol, RightUpperArm = raCol, RightLowerArm = raCol, RightHand = raCol,
+        ["Left Leg"] = llCol, LeftUpperLeg = llCol, LeftLowerLeg = llCol, LeftFoot = llCol,
+        ["Right Leg"] = rlCol, RightUpperLeg = rlCol, RightLowerLeg = rlCol, RightFoot = rlCol,
+    }
+    for pName, col in pairs(partColorMap) do
+        if col then
+            local p = char:FindFirstChild(pName)
+            if p and p:IsA("BasePart") then
+                pcall(function() p.Color = col end)
+            end
+        end
+    end
+end
+
+local function applyOutfitFromRigModel(char, hum, srcModel, desc)
+    if not char or not hum or not srcModel then return false end
+    clearCurrentCharacterVisuals(char)
+
+    local srcBc = srcModel:FindFirstChildOfClass("BodyColors")
+    applyBodyColorsFromSource(char, srcBc, desc)
+
+    local copiedShirt, copiedPants, copiedTShirt = false, false, false
+    for _, ch in ipairs(srcModel:GetChildren()) do
+        if ch:IsA("Shirt") then
+            ch.Archivable = true
+            local cl = ch:Clone()
+            cl.Parent = char
+            copiedShirt = true
+        elseif ch:IsA("Pants") then
+            ch.Archivable = true
+            local cl = ch:Clone()
+            cl.Parent = char
+            copiedPants = true
+        elseif ch:IsA("ShirtGraphic") then
+            ch.Archivable = true
+            local cl = ch:Clone()
+            cl.Parent = char
+            copiedTShirt = true
+        elseif ch:IsA("CharacterMesh") then
+            ch.Archivable = true
+            ch:Clone().Parent = char
+        end
+    end
+    if desc then
+        if not copiedShirt and desc.Shirt and desc.Shirt > 0 then
+            local s = Instance.new("Shirt")
+            s.ShirtTemplate = "rbxassetid://" .. tostring(desc.Shirt)
+            s.Parent = char
+        end
+        if not copiedPants and desc.Pants and desc.Pants > 0 then
+            local p = Instance.new("Pants")
+            p.PantsTemplate = "rbxassetid://" .. tostring(desc.Pants)
+            p.Parent = char
+        end
+        if not copiedTShirt and desc.GraphicTShirt and desc.GraphicTShirt > 0 then
+            local sg = Instance.new("ShirtGraphic")
+            sg.Graphic = "rbxassetid://" .. tostring(desc.GraphicTShirt)
+            sg.Parent = char
+        end
+    end
+
+    local srcHead = srcModel:FindFirstChild("Head")
+    local srcFace = srcHead and (srcHead:FindFirstChild("face") or srcHead:FindFirstChildOfClass("Decal"))
+    if srcFace and srcFace:IsA("Decal") and type(srcFace.Texture) == "string" and srcFace.Texture ~= "" then
+        applyFaceTextureToChar(char, srcFace.Texture)
+    elseif desc and desc.Face and desc.Face > 0 then
+        applyFaceTextureToChar(char, "rbxthumb://type=Asset&id=" .. tostring(desc.Face) .. "&w=420&h=420")
+    elseif State.originalFaceTexture then
+        applyFaceTextureToChar(char, State.originalFaceTexture)
+    end
+
+    for _, ch in ipairs(srcModel:GetChildren()) do
+        if ch:IsA("Accessory") then
+            attachAccessoryToChar(char, hum, ch, false)
+        end
+    end
+    return true
+end
+
+local function applyDescriptionNoAnimations(char, hum, rawDesc, fallbackUserId)
     if not char or not hum or not rawDesc then return false end
     local desc = rawDesc:Clone()
     stripAnimationsFromDescription(desc)
 
-    -- Preserve local player's current Animate script so animations are NEVER stolen
-    local animateScript = char:FindFirstChild("Animate")
-    local savedAnimState = {}
-    if animateScript then
-        for _, d in ipairs(animateScript:GetDescendants()) do
-            if d:IsA("Animation") then
-                savedAnimState[d] = d.AnimationId
-            end
-        end
-    end
-
-    local applied = false
+    -- Primary client-safe async builder: builds ALL accessories, hairs, layered clothing, clothes & face without freezing
+    local rigType = hum.RigType or Enum.HumanoidRigType.R15
+    local srcModel = nil
     pcall(function()
-        if type(hum.ApplyDescriptionClientServer) == "function" then
-            hum:ApplyDescriptionClientServer(desc)
-            applied = true
-        end
+        srcModel = Players:CreateHumanoidModelFromDescription(desc, rigType)
     end)
-    if not applied then
-        applied = pcall(function()
-            hum:ApplyDescription(desc)
-        end)
-    end
-
-    for animObj, animId in pairs(savedAnimState) do
-        if animObj and animObj.Parent then
-            pcall(function() animObj.AnimationId = animId end)
-        end
-    end
-
-    if not applied then
-        for _, ch in ipairs(char:GetChildren()) do
-            if ch:IsA("Accessory") or ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") then
-                pcall(function() ch:Destroy() end)
-            end
-        end
-
-        local bc = char:FindFirstChildOfClass("BodyColors") or Instance.new("BodyColors", char)
+    if not srcModel and fallbackUserId then
         pcall(function()
-            bc.HeadColor3 = desc.HeadColor
-            bc.TorsoColor3 = desc.TorsoColor
-            bc.LeftArmColor3 = desc.LeftArmColor
-            bc.RightArmColor3 = desc.RightArmColor
-            bc.LeftLegColor3 = desc.LeftLegColor
-            bc.RightLegColor3 = desc.RightLegColor
+            srcModel = Players:CreateHumanoidModelFromUserId(fallbackUserId)
         end)
-
-        local function applyClothingAsset(assetId, className)
-            if not assetId or assetId <= 0 then return end
-            local objs = loadAssetObjectsSafe(assetId)
-            local found = false
-            for _, obj in ipairs(objs) do
-                if obj:IsA(className) then
-                    obj.Parent = char
-                    found = true
-                else
-                    pcall(function() obj:Destroy() end)
-                end
-            end
-            if not found then
-                local inst = Instance.new(className)
-                if className == "Shirt" then
-                    inst.ShirtTemplate = "rbxassetid://" .. tostring(assetId)
-                elseif className == "Pants" then
-                    inst.PantsTemplate = "rbxassetid://" .. tostring(assetId)
-                elseif className == "ShirtGraphic" then
-                    inst.Graphic = "rbxassetid://" .. tostring(assetId)
-                end
-                inst.Parent = char
-            end
-        end
-
-        applyClothingAsset(desc.Shirt, "Shirt")
-        applyClothingAsset(desc.Pants, "Pants")
-        applyClothingAsset(desc.GraphicTShirt, "ShirtGraphic")
-
-        if desc.Face and desc.Face > 0 then
-            local head = char:FindFirstChild("Head")
-            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
-            if faceDecal and faceDecal:IsA("Decal") then
-                local faceObjs = loadAssetObjectsSafe(desc.Face)
-                local appliedFace = false
-                for _, obj in ipairs(faceObjs) do
-                    if obj:IsA("Decal") then
-                        faceDecal.Texture = obj.Texture
-                        appliedFace = true
-                    end
-                    pcall(function() obj:Destroy() end)
-                end
-                if not appliedFace then
-                    faceDecal.Texture = "rbxthumb://type=Asset&id=" .. tostring(desc.Face) .. "&w=420&h=420"
-                end
-            end
-        end
-
-        local okAcc, accList = pcall(function() return desc:GetAccessories(true) end)
-        if okAcc and type(accList) == "table" then
-            for _, info in ipairs(accList) do
-                if info and info.AssetId and info.AssetId > 0 then
-                    local objs = loadAssetObjectsSafe(info.AssetId)
-                    for _, obj in ipairs(objs) do
-                        if obj:IsA("Accessory") then
-                            attachAccessoryToChar(char, hum, obj)
-                        end
-                        pcall(function() obj:Destroy() end)
-                    end
-                end
-            end
+    end
+    if srcModel then
+        local ok = applyOutfitFromRigModel(char, hum, srcModel, desc)
+        pcall(function() srcModel:Destroy() end)
+        if ok then
+            return true
         end
     end
 
+    -- Fallback path if CreateHumanoidModelFromDescription is unavailable
+    clearCurrentCharacterVisuals(char)
+    applyBodyColorsFromSource(char, nil, desc)
+    if desc.Shirt and desc.Shirt > 0 then
+        local s = Instance.new("Shirt")
+        s.ShirtTemplate = "rbxassetid://" .. tostring(desc.Shirt)
+        s.Parent = char
+    end
+    if desc.Pants and desc.Pants > 0 then
+        local p = Instance.new("Pants")
+        p.PantsTemplate = "rbxassetid://" .. tostring(desc.Pants)
+        p.Parent = char
+    end
+    if desc.GraphicTShirt and desc.GraphicTShirt > 0 then
+        local sg = Instance.new("ShirtGraphic")
+        sg.Graphic = "rbxassetid://" .. tostring(desc.GraphicTShirt)
+        sg.Parent = char
+    end
+    if desc.Face and desc.Face > 0 then
+        applyFaceTextureToChar(char, "rbxthumb://type=Asset&id=" .. tostring(desc.Face) .. "&w=420&h=420")
+    end
+    local okAcc, accList = pcall(function() return desc:GetAccessories(true) end)
+    if okAcc and type(accList) == "table" then
+        for _, info in ipairs(accList) do
+            if info and info.AssetId and info.AssetId > 0 then
+                local loaded = loadLimitedEntryAsync({ Id = info.AssetId, Kind = "Accessory" })
+                if loaded and loaded.Template then
+                    attachAccessoryToChar(char, hum, loaded.Template, false)
+                end
+                task.wait()
+            end
+        end
+    end
     return true
 end
 
 local function stealAvatarFromInput(rawInput, silentNotify)
-    local query = tostring(rawInput or ""):match("^%s*(.-)%s*$")
+    local query = tostring(rawInput or ""):match("^%s*(.-)%s*$"):gsub("^@", "")
     if query == "" then
         if not silentNotify then
             notify("Fatality.wtf | Avatar", "Enter a Roblox Username or UserId first.", 3)
@@ -13023,8 +13315,9 @@ local function stealAvatarFromInput(rawInput, silentNotify)
     local char = LocalPlayer and LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not char or not hum then return end
-
     captureOriginalAvatarState(char, hum)
+    State.stealLoadToken = (State.stealLoadToken or 0) + 1
+    local myToken = State.stealLoadToken
 
     task.spawn(function()
         local targetUid = tonumber(query)
@@ -13041,37 +13334,36 @@ local function stealAvatarFromInput(rawInput, silentNotify)
                 resolvedName = Players:GetNameFromUserIdAsync(targetUid)
             end)
         end
-
+        if myToken ~= State.stealLoadToken then return end
         if not targetUid then
             if not silentNotify then
                 notify("Fatality.wtf | Avatar", "Could not find Roblox user: " .. query, 4)
             end
             return
         end
-
         local okDesc, desc = pcall(function()
             return Players:GetHumanoidDescriptionFromUserId(targetUid)
         end)
+        if myToken ~= State.stealLoadToken then return end
         if not okDesc or not desc then
             if not silentNotify then
                 notify("Fatality.wtf | Avatar", "Failed to load outfit for " .. tostring(resolvedName), 4)
             end
             return
         end
-
+        if not char.Parent then return end
         State.stolenOutfitUserId = targetUid
         State.appliedLimitedFaceSaved = nil
-        applyDescriptionNoAnimations(char, hum, desc)
-
+        applyDescriptionNoAnimations(char, hum, desc, targetUid)
+        if myToken ~= State.stealLoadToken or not char.Parent then return end
         if ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
-            if State.applyLimitedSelection then State.applyLimitedSelection(ConfigState.SelectedLimited) end
+            applyLimitedSelection(ConfigState.SelectedLimited)
         end
         if ConfigState.Headless then applyHeadless(true) end
         if ConfigState.Korblox then applyKorblox(true) end
         if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
-            pcall(UI.HomeAvatarCtrl.RefreshClone)
+            task.defer(function() pcall(UI.HomeAvatarCtrl.RefreshClone) end)
         end
-
         if not silentNotify then
             notify("Fatality.wtf | Avatar", string.format("Stole outfit from %s (animations preserved).", tostring(resolvedName)), 4)
         end
@@ -13079,53 +13371,49 @@ local function stealAvatarFromInput(rawInput, silentNotify)
 end
 
 local function resetOriginalAvatar(silentNotify)
+    State.stealLoadToken = (State.stealLoadToken or 0) + 1
     State.stolenOutfitUserId = nil
     local char = LocalPlayer and LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not char or not hum then return end
-
-    if State.originalAvatarDesc then
-        pcall(function()
-            applyDescriptionNoAnimations(char, hum, State.originalAvatarDesc)
-        end)
-    elseif State.originalSavedAccessories then
-        for _, ch in ipairs(char:GetChildren()) do
-            if ch:IsA("Accessory") or ch:IsA("Shirt") or ch:IsA("Pants") or ch:IsA("ShirtGraphic") then
-                pcall(function() ch:Destroy() end)
-            end
-        end
+    if State.originalSavedAccessories then
+        clearCurrentCharacterVisuals(char)
         for _, acc in ipairs(State.originalSavedAccessories) do
-            attachAccessoryToChar(char, hum, acc)
+            attachAccessoryToChar(char, hum, acc, false)
         end
         for _, cl in ipairs(State.originalSavedClothes or {}) do
+            cl.Archivable = true
             cl:Clone().Parent = char
         end
         if State.originalBodyColors then
             local curBc = char:FindFirstChildOfClass("BodyColors")
             if curBc then curBc:Destroy() end
-            State.originalBodyColors:Clone().Parent = char
+            State.originalBodyColors.Archivable = true
+            local newBc = State.originalBodyColors:Clone()
+            newBc.Parent = char
+            applyBodyColorsFromSource(char, newBc, nil)
         end
         if State.originalFaceTexture then
-            local head = char:FindFirstChild("Head")
-            local faceDecal = head and (head:FindFirstChild("face") or head:FindFirstChildOfClass("Decal"))
-            if faceDecal and faceDecal:IsA("Decal") then
-                faceDecal.Texture = State.originalFaceTexture
-            end
+            applyFaceTextureToChar(char, State.originalFaceTexture)
         end
+    elseif State.originalAvatarDesc then
+        task.spawn(function()
+            applyDescriptionNoAnimations(char, hum, State.originalAvatarDesc)
+        end)
     end
-
     if ConfigState.SelectedLimited and ConfigState.SelectedLimited ~= "None" then
         applyLimitedSelection(ConfigState.SelectedLimited)
     end
     if ConfigState.Headless then applyHeadless(true) end
     if ConfigState.Korblox then applyKorblox(true) end
     if UI.HomeAvatarCtrl and UI.HomeAvatarCtrl.RefreshClone then
-        pcall(UI.HomeAvatarCtrl.RefreshClone)
+        task.defer(function() pcall(UI.HomeAvatarCtrl.RefreshClone) end)
     end
     if not silentNotify then
         notify("Fatality.wtf | Avatar", "Original avatar restored.", 3)
     end
 end
+
 State.LIMITED_OPTIONS = LIMITED_OPTIONS
 State.clearAppliedLimiteds = clearAppliedLimiteds
 State.applyLimitedSelection = applyLimitedSelection
