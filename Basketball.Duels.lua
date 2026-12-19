@@ -1015,6 +1015,15 @@ do
     ScreenGui.Name = "CoreXYZ_Universal"
     ScreenGui.ResetOnSpawn = false
     ScreenGui.IgnoreGuiInset = true
+    pcall(function()
+        if Enum.ScreenInsets then
+            ScreenGui.ScreenInsets = Enum.ScreenInsets.None
+        end
+        if Enum.SafeAreaCompatibility then
+            ScreenGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+        end
+        ScreenGui.ClipToDeviceSafeArea = false
+    end)
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     ScreenGui.Parent = guiParent
     UI.ScreenGui = ScreenGui
@@ -11265,17 +11274,25 @@ local BD = {
             if endY < 3.0 then score = score - (3.0 - endY) * 8.0 end
             if endY > (courtL - 3.5) then score = score - (endY - (courtL - 3.5)) * 8.0 end
 
+            local curHoopDist = math.sqrt((myX - hx) ^ 2 + (myY - hy) ^ 2)
             local endHoopDist = math.sqrt((endX - hx) ^ 2 + (endY - hy) ^ 2)
             if needClear then
-                local curHoopDist = math.sqrt((myX - hx) ^ 2 + (myY - hy) ^ 2)
                 if endHoopDist > curHoopDist then
-                    score = score + 4.0
+                    score = score + 4.5
                 end
-                if endHoopDist >= (r3 + 1.0) then
-                    score = score + 5.0
+                if endHoopDist >= (r3 + 0.8) and endHoopDist <= (r3 + 4.2) then
+                    score = score + 6.0
+                elseif endHoopDist > (r3 + 4.5) then
+                    score = score - (endHoopDist - (r3 + 4.5)) * 1.8
                 end
-            elseif endHoopDist > 28.5 then
-                score = score - (endHoopDist - 28.5) * 1.5
+            else
+                if endHoopDist >= (r3 + 0.4) and endHoopDist <= (r3 + 3.8) then
+                    score = score + 4.2
+                elseif endHoopDist <= 14.5 and minEndDef >= 3.8 then
+                    score = score + 3.4
+                elseif endHoopDist > (r3 + 4.5) then
+                    score = score - (endHoopDist - (r3 + 4.5)) * 3.5
+                end
             end
 
             if score > bestScore then
@@ -11513,13 +11530,29 @@ local BD = {
             end
         end
 
+        local kobeFilter = BD.AutoPlayFilter
+        local kobeBotOwnsFrame = isMaxAutoPlay and (
+            BD.InstantCPUMatchFarm
+            or not kobeFilter
+            or kobeFilter == "Both Offense & Defense"
+            or (kobeFilter == "Offense Only" and myTeamHasBall)
+            or (kobeFilter == "Defense Only" and not myTeamHasBall)
+            or (kobeFilter == "Off-Ball Only" and not iHaveBall)
+        )
+        if isMaxAutoPlay and type(me.mods) == "table" then
+            me.mods.handles = math.max(tonumber(me.mods.handles) or 1, 2.8)
+            me.mods.secure = math.max(tonumber(me.mods.secure) or 1, 6.5)
+            me.mods.assist = math.max(tonumber(me.mods.assist) or 0, 0.96)
+            if me.mods.steal ~= nil then
+                me.mods.steal = math.max(tonumber(me.mods.steal) or 1, 2.5)
+            end
+            if me.mods.contest ~= nil then
+                me.mods.contest = math.max(tonumber(me.mods.contest) or 1, 2.5)
+            end
+        end
+
         -- OFFENSE FEATURES (When we hold the ball)
         if iHaveBall then
-            if isMaxAutoPlay and type(me.mods) == "table" then
-                me.mods.handles = math.max(tonumber(me.mods.handles) or 1, 2.2)
-                me.mods.secure = math.max(tonumber(me.mods.secure) or 1, 5.0)
-                me.mods.assist = math.max(tonumber(me.mods.assist) or 0, 0.92)
-            end
 
             -- Auto Clear Ball
             if (BD.AutoClearBall or isMaxAutoPlay) and sim.needClear and IsoConfig then
@@ -11560,8 +11593,8 @@ local BD = {
                 end
             end
 
-            -- Auto-Dunk (Range 5-15 ft, Default 10 ft)
-            if BD.AutoDunk and not sim.needClear and not me.gather and (now - BD.LastAutoShootAt) >= 0.45 then
+            -- Auto-Dunk (Range 5-15 ft, Default 10 ft; delegated to Kobe brain when active)
+            if BD.AutoDunk and not kobeBotOwnsFrame and not sim.needClear and not me.gather and (now - BD.LastAutoShootAt) >= 0.45 then
                 local dRange = tonumber(BD.DunkRange) or 10
                 if distToHoop <= dRange and math.random(1, 100) <= (tonumber(BD.DunkChance) or 100) then
                     BD.LastAutoShootAt = now
@@ -11577,8 +11610,8 @@ local BD = {
                 end
             end
 
-            -- Auto Shoot (Range 5-20 ft, Default 12 ft)
-            if BD.AutoShoot and not sim.needClear and not me.gather and (now - BD.LastAutoShootAt) >= 0.45 then
+            -- Auto Shoot (Range 5-20 ft, Default 12 ft; delegated to Kobe brain when active)
+            if BD.AutoShoot and not kobeBotOwnsFrame and not sim.needClear and not me.gather and (now - BD.LastAutoShootAt) >= 0.45 then
                 local sRange = tonumber(BD.AutoShootRange) or 12
                 if distToHoop <= sRange then
                     BD.LastAutoShootAt = now
@@ -11587,8 +11620,8 @@ local BD = {
                 end
             end
 
-            -- Unbeatable Multi-Defender Auto Dribble (Reach-frame reaction, whiff punish, ball.secure chaining & smooth escape)
-            if (BD.AutoDribble or isMaxAutoPlay) and not me.gather and not me.move and (me.stumble or 0) <= 0 and not me.fall and not me.whiff and nearestActiveEnemy then
+            -- Unbeatable Multi-Defender Auto Dribble (Delegated to Kobe brain when active so cooldowns never clash)
+            if (BD.AutoDribble or (isMaxAutoPlay and not kobeBotOwnsFrame)) and not kobeBotOwnsFrame and not me.gather and not me.move and (me.stumble or 0) <= 0 and not me.fall and not me.whiff and nearestActiveEnemy then
                 local defReachRad = (IsoConfig and IsoConfig.play and IsoConfig.play.reach) or 4.9
                 local anyEnemyReaching = false
                 local minPredDist = 999
@@ -11715,10 +11748,11 @@ local BD = {
             end
         end
 
-        -- DEFENCE FEATURES
+        -- DEFENCE FEATURES (Delegated to unified Kobe lockdown brain when Kobe AutoPlay owns the frame)
+        local runStandaloneDef = not kobeBotOwnsFrame
         -- Auto Block + True Pump-Fake Immunity (Waits for genuine airborne/post-ground shot commitment)
         local blockCd = isMaxAutoPlay and 0.16 or 0.32
-        if (BD.AutoBlock or isMaxAutoPlay) and enemyHandler and enemyHandler.gather and (now - BD.LastAutoBlockAt) >= blockCd then
+        if runStandaloneDef and (BD.AutoBlock or isMaxAutoPlay) and enemyHandler and enemyHandler.gather and (now - BD.LastAutoBlockAt) >= blockCd then
             local bRad = (IsoConfig and IsoConfig.play and IsoConfig.play.bRad) or 5.2
             local contestMargin = isMaxAutoPlay and 1.55 or 0.75
             if enemyHandlerDist <= bRad + contestMargin then
@@ -11737,9 +11771,9 @@ local BD = {
             end
         end
 
-        -- Auto Steal (Relentless Kobe Bryant On-Ball Strip)
+        -- Auto Steal (Relentless On-Ball Strip)
         local stealCd = isMaxAutoPlay and 0.14 or 0.32
-        if (BD.AutoSteal or isMaxAutoPlay) and enemyHandler and not enemyHandler.gather and (now - BD.LastAutoStealAt) >= stealCd then
+        if runStandaloneDef and (BD.AutoSteal or isMaxAutoPlay) and enemyHandler and not enemyHandler.gather and (now - BD.LastAutoStealAt) >= stealCd then
             local sRange = math.max(tonumber(BD.StealRange) or 5.2, isMaxAutoPlay and 5.8 or 5.2)
             local ballSecure = (ball and ball.secure) or 0
             local maxSecure = isMaxAutoPlay and 0.16 or 0.05
@@ -11750,7 +11784,7 @@ local BD = {
         end
 
         -- Auto Alley Oop Rejection
-        if (BD.AutoAlleyOopRejection or isMaxAutoPlay) and ball and ball.state == "pass" and ball.pass and ball.pass.lob and ball.pass.team ~= me.team then
+        if runStandaloneDef and (BD.AutoAlleyOopRejection or isMaxAutoPlay) and ball and ball.state == "pass" and ball.pass and ball.pass.lob and ball.pass.team ~= me.team then
             local p = ball.pass
             local rejectFt = (IsoConfig and IsoConfig.play and IsoConfig.play.oop and IsoConfig.play.oop.rejectFt) or 5.5
             if p.x1 and p.y1 and me.x and me.y then
@@ -11764,7 +11798,7 @@ local BD = {
 
         -- Instant Rebound / Loose Ball Magnet
         local reboundClaimedMove = false
-        if (BD.InstantRebound or isMaxAutoPlay) and ball and (ball.state == "loose" or ball.state == "rim") and (ball.noPick or 0) <= 0 then
+        if runStandaloneDef and (BD.InstantRebound or isMaxAutoPlay) and ball and (ball.state == "loose" or ball.state == "rim") and (ball.noPick or 0) <= 0 then
             local rRange = tonumber(BD.ReboundRange) or 5.5
             if ball.x and ball.y and me.x and me.y then
                 local distBall = math.sqrt((ball.x - me.x) ^ 2 + (ball.y - me.y) ^ 2)
@@ -11785,7 +11819,7 @@ local BD = {
         end
 
         -- Auto Guard (Tight on-ball lockdown clamps between handler and hoop)
-        if BD.AutoGuard and not myTeamHasBall and not reboundClaimedMove then
+        if runStandaloneDef and BD.AutoGuard and not myTeamHasBall and not reboundClaimedMove then
             local targetEnemy = enemyHandler or nearestEnemy
             if targetEnemy and targetEnemy.x and targetEnemy.y and me.x and me.y then
                 local hx = (IsoConfig and IsoConfig.HOOP and IsoConfig.HOOP.x) or 25
@@ -11928,34 +11962,44 @@ local BD = {
                 return ((p.stumble or 0) > 0.05) or (p.fall == true) or (p.whiff == true) or ((p.stun or 0) > 0.05)
             end
 
-            -- 0. PRIORITY REBOUNDING & LOOSE BALL VACUUM (Early Shot-Miss Anticipation!)
+            -- 0. PRIORITY REBOUNDING, LOOSE BALL VACUUM & PASS-LANE INTERCEPTIONS
             if ballObj then
                 if ballObj.state == "loose" or ballObj.state == "rim" then
-                    local bx = (ballObj.x or hx) + (ballObj.vx or 0) * 0.12
-                    local by = (ballObj.y or (hy + 3)) + (ballObj.vy or 0) * 0.12
-                    local dBall = moveToward(bx, by, 0.25)
-                    local rRange = math.max(tonumber(BD.ReboundRange) or 5.5, 6.2)
-                    if dBall <= rRange and (ballObj.noPick or 0) <= 0 and (nowT - (BD.LastAutoReboundAt or 0)) >= 0.10 then
+                    local bx = (ballObj.x or hx) + (ballObj.vx or 0) * 0.10
+                    local by = (ballObj.y or (hy + 2.8)) + (ballObj.vy or 0) * 0.10
+                    local dBall = moveToward(bx, by, 0.18)
+                    local rRange = math.max(tonumber(BD.ReboundRange) or 5.5, 6.8)
+                    if (ballObj.z or 0) > 2.2 and dBall <= 4.8 and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.25 then
+                        BD.LastAutoBlockAt = nowT
+                        table.insert(outActs, { t = "jump" })
+                    end
+                    if dBall <= rRange and (ballObj.noPick or 0) <= 0 and (nowT - (BD.LastAutoReboundAt or 0)) >= 0.08 then
                         BD.LastAutoReboundAt = nowT
                         table.insert(outActs, { t = "grab", vt = simObj.time })
                     end
                     return outMx, outMy, outActs
                 elseif ballObj.state == "shot" and ballObj.shot and ballObj.shot.make == false then
                     -- Ball is in mid-air and guaranteed to MISS -> beat everyone to the exact rim rebound pocket!
-                    local rebX = hx + math.clamp(((ballObj.x or hx) - hx) * 0.22, -3.5, 3.5)
-                    local rebY = hy + 3.4
-                    moveToward(rebX, rebY, 0.35)
+                    local rebX = hx + math.clamp(((ballObj.x or hx) - hx) * 0.20, -3.0, 3.0)
+                    local rebY = hy + 2.65
+                    moveToward(rebX, rebY, 0.25)
                     return outMx, outMy, outActs
-                elseif ballObj.state == "pass" and ballObj.pass and ballObj.pass.lob then
+                elseif ballObj.state == "pass" and ballObj.pass then
                     local lp = ballObj.pass
                     if lp.to == myIndex and lp.x1 and lp.y1 then
-                        moveToward(lp.x1, lp.y1, 0.35)
+                        moveToward(lp.x1, lp.y1, 0.25)
                         return outMx, outMy, outActs
                     elseif lp.team ~= mePlr.team and lp.x1 and lp.y1 then
-                        local dLand = moveToward(lp.x1, lp.y1, 0.35)
-                        if dLand <= 6.2 and ((lp.dur or 0.55) - (lp.t or 0)) <= 0.34 and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.30 then
-                            BD.LastAutoBlockAt = nowT
-                            table.insert(outActs, { t = "jump" })
+                        -- Jump/intercept enemy lobs and jump enemy pass lanes!
+                        local dLand = moveToward(lp.x1, lp.y1, 0.20)
+                        if lp.lob then
+                            if dLand <= 6.6 and ((lp.dur or 0.55) - (lp.t or 0)) <= 0.36 and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.24 then
+                                BD.LastAutoBlockAt = nowT
+                                table.insert(outActs, { t = "jump" })
+                            end
+                        elseif dLand <= 5.8 and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.14 then
+                            BD.LastAutoStealAt = nowT
+                            table.insert(outActs, { t = "tap" })
                         end
                         return outMx, outMy, outActs
                     end
@@ -11999,30 +12043,30 @@ local BD = {
                     end
                 end
 
-                -- A. Smart Clear-Ball (Sprint past 3PT arc while countering any reach along the way!)
+                -- A. Smart Clear-Ball (Sprint just past 3PT arc while ankle-breaking any defender in the way)
                 if simObj.needClear then
-                    local bestClearX, bestClearY = hx, hy + r3 + 3.4
+                    local bestClearX, bestClearY = hx, hy + r3 + 1.8
                     local bestClearScore = -9999
                     local clearSpots = {
-                        { hx, hy + r3 + 3.4 },
-                        { hx - 12, hy + r3 + 1.5 },
-                        { hx + 12, hy + r3 + 1.5 },
-                        { hx - 18, hy + r3 - 3.0 },
-                        { hx + 18, hy + r3 - 3.0 },
+                        { hx, hy + r3 + 1.8 },
+                        { hx - 11.5, hy + r3 + 0.6 },
+                        { hx + 11.5, hy + r3 + 0.6 },
+                        { hx - 17.5, hy + 18.8 },
+                        { hx + 17.5, hy + 18.8 },
                     }
                     for _, sp in ipairs(clearSpots) do
-                        if getHoopDist(sp[1], sp[2]) >= (r3 + 1.8) then
+                        if getHoopDist(sp[1], sp[2]) >= (r3 + 1.0) then
                             local dMe = dist2D(myX, myY, sp[1], sp[2])
                             local dDef = minEnemyDistToPoint(sp[1], sp[2])
-                            local score = (dDef * 2.4) - (dMe * 1.4)
+                            local score = (dDef * 2.2) - (dMe * 1.5)
                             if score > bestClearScore then
                                 bestClearScore = score
                                 bestClearX, bestClearY = sp[1], sp[2]
                             end
                         end
                     end
-                    moveToward(bestClearX, bestClearY, 0.3)
-                    if (anyEnemyReaching or nearestDefDist <= 5.2) and nearestDef and not isPlayerImpaired(nearestDef) and not mePlr.move and (nowT - (BD.LastDribbleAt or 0)) >= 0.14 then
+                    moveToward(bestClearX, bestClearY, 0.25)
+                    if (anyEnemyReaching or nearestDefDist <= 6.2) and nearestDef and not isPlayerImpaired(nearestDef) and not mePlr.move and (nowT - (BD.LastDribbleAt or 0)) >= 0.09 then
                         local bestDx, bestDy, openSign = computeBestDribbleEscape(mePlr, enemyList, simObj, hx, hy, courtW, courtL)
                         BD.LastDribbleAt = nowT
                         BD.KobePossMoves = (BD.KobePossMoves or 0) + 1
@@ -12031,19 +12075,11 @@ local BD = {
                     return outMx, outMy, outActs
                 end
 
-                -- B. Evaluate Shot Contest, Defender Jump/Fake State & Emergency Double-Teams
-                local defendersNear = 0
-                local defendersSmothering = 0
+                -- B. Evaluate Shot Contest, Defender Impairment & Rim Blockers (Pure Kobe Mamba Mentality — ZERO Passing!)
                 local blockerInLane = false
                 local closestLaneDefDist = 999
                 for _, e in ipairs(enemies) do
-                    if e.dist <= 5.5 then
-                        defendersNear = defendersNear + 1
-                    end
-                    if e.dist <= 3.7 and not isPlayerImpaired(e.p) then
-                        defendersSmothering = defendersSmothering + 1
-                    end
-                    if isDefenderInConeToHoop(e.p, 11.0) and not isPlayerImpaired(e.p) and (e.p.z or 0) <= 0.35 then
+                    if isDefenderInConeToHoop(e.p, 11.5) and not isPlayerImpaired(e.p) and (e.p.z or 0) <= 0.32 then
                         blockerInLane = true
                         if e.dist < closestLaneDefDist then
                             closestLaneDefDist = e.dist
@@ -12052,56 +12088,17 @@ local BD = {
                 end
 
                 local primaryImpaired = isPlayerImpaired(nearestDef)
-                local defAirborneOrBit = nearestDef and (((nearestDef.z or 0) > 0.30) or ((nearestDef.bite or 0) > 0) or ((nearestDef.whiff == true))) or false
+                local defAirborneOrBit = nearestDef and (((nearestDef.z or 0) > 0.25) or ((nearestDef.bite or 0) > 0) or ((nearestDef.whiff == true))) or false
                 local defImpairedOrBit = (not nearestDef) or primaryImpaired or defAirborneOrBit
                 local dunkRange = math.max((IsoSim and IsoSim.DUNK_FT) or 10.5, tonumber(BD.DunkRange) or 10.5)
                 local possMoves = BD.KobePossMoves or 0
-                local possAge = nowT - (BD.KobePossStartAt or nowT)
 
-                -- Require genuine shot creation (dribbled/faked >= 1 time, wide-open 8.2+ ft, or baited defender) before pulling up!
-                local hasShotCreation = (possMoves >= 1) or (nearestDefDist >= 8.2) or defImpairedOrBit or (shotClock <= 3.0)
+                -- Instant green if defender is ankle-broken/airborne or wide open (5.8+ ft); otherwise require >= 1 creation move
+                local hasShotCreation = (possMoves >= 1) or (nearestDefDist >= 5.8) or defImpairedOrBit or (shotClock <= 2.4)
 
-                -- C. LAST-RESORT EMERGENCY PASS ONLY (True Kobe Mentality: never passes in 1v1 or normal coverage)
-                if #teammates > 0 and #enemies > 1 and defendersSmothering >= 2 and shotClock <= 2.2 and (nowT - (BD.LastPassAt or 0)) >= 5.0 then
-                    local bestMateIdx = nil
-                    local bestMateScore = 0
-                    for _, tm in ipairs(teammates) do
-                        local mDef = minEnemyDistToPoint(tm.p.x, tm.p.y)
-                        if mDef >= 10.5 then
-                            local sc = mDef
-                            if sc > bestMateScore then
-                                bestMateScore = sc
-                                bestMateIdx = tm.idx
-                            end
-                        end
-                    end
-                    if bestMateIdx then
-                        BD.LastPassAt = nowT
-                        table.insert(outActs, { t = "pass", to = bestMateIdx })
-                        return outMx, outMy, outActs
-                    end
-                end
-
-                -- D. PUMP-FAKE BAITING (Bait tight defenders into jumping, then punish with an automatic green or blow-by!)
-                if not anyEnemyReaching
-                    and not mePlr.move
-                    and hoopDistNow >= 10.5 and hoopDistNow <= (r3 + 5.8)
-                    and nearestDef and not primaryImpaired
-                    and (nearestDef.z or 0) <= 0.15
-                    and nearestDefDist >= 3.2 and nearestDefDist <= 6.2
-                    and (possMoves >= 1 or possAge >= 0.14)
-                    and (nowT - (BD.LastAutoShootAt or 0)) >= 0.45
-                    and (nowT - (BD.KobeLastFakeAt or 0)) >= 1.55 then
-                    BD.KobeLastFakeAt = nowT
-                    BD.KobePumpFakeUntil = nowT + 0.24
-                    BD.KobePossMoves = possMoves + 1
-                    table.insert(outActs, { t = "holdStart", want = "jumper" })
-                    return 0, 0, outActs
-                end
-
-                -- E. PRIORITY 1: UNBLOCKABLE RIM ATTACK / POSTER DUNK
-                local rimOpen = (not blockerInLane) or (closestLaneDefDist >= 4.4) or defImpairedOrBit
-                if hasShotCreation and hoopDistNow <= dunkRange and (rimOpen or shotClock <= 2.4) and (nowT - (BD.LastAutoShootAt or 0)) >= 0.34 then
+                -- C. PRIORITY 1: UNSTOPPABLE RIM ATTACK / POSTER DUNK
+                local rimOpen = (not blockerInLane) or (closestLaneDefDist >= 3.8) or defImpairedOrBit
+                if hoopDistNow <= dunkRange and (rimOpen or shotClock <= 2.4) and (nowT - (BD.LastAutoShootAt or 0)) >= 0.30 then
                     BD.LastAutoShootAt = nowT
                     BD.KobePumpFakeUntil = 0
                     moveToward(hx, hy, 0.1)
@@ -12109,65 +12106,30 @@ local BD = {
                     return outMx, outMy, outActs
                 end
 
-                -- F. PRIORITY 2 (MAMBA MENTALITY): LETHAL 3-POINT SNIPER (ONLY AFTER SEPARATION OR BAIT)
+                -- D. PRIORITY 2 (MAMBA MENTALITY): INSTANT GREEN 3-POINT SNIPER
                 local inKobeThreeRange = (hoopDistNow >= r3 + 0.35 and hoopDistNow <= r3 + 5.8)
-                local canDrainThree = (nearestDefDist >= 4.4) or defImpairedOrBit or (not blockerInLane and nearestDefDist >= 3.8)
-                if hasShotCreation and inKobeThreeRange and (canDrainThree or shotClock <= 3.0) and (nowT - (BD.LastAutoShootAt or 0)) >= 0.34 then
+                local canDrainThree = defImpairedOrBit or (nearestDefDist >= 5.0) or (not blockerInLane and nearestDefDist >= 4.2 and possMoves >= 1)
+                if hasShotCreation and inKobeThreeRange and (canDrainThree or shotClock <= 2.4) and (nowT - (BD.LastAutoShootAt or 0)) >= 0.30 then
                     BD.LastAutoShootAt = nowT
                     BD.KobePumpFakeUntil = 0
                     table.insert(outActs, { t = "holdStart", want = "jumper" })
                     return 0, 0, outActs
                 end
 
-                -- G. PRIORITY 3 (SIGNATURE KOBE): AUTOMATIC MID-RANGE FADEAWAY / PULL-UP
-                local inMidRange = (hoopDistNow >= 10.5 and hoopDistNow < r3 + 0.35)
-                local canDrainMid = defImpairedOrBit or (nearestDefDist >= 4.6) or (not blockerInLane and nearestDefDist >= 4.0 and hoopDistNow >= 14.0)
-                if hasShotCreation and inMidRange and (canDrainMid or shotClock <= 2.8) and (nowT - (BD.LastAutoShootAt or 0)) >= 0.34 then
+                -- E. PRIORITY 3 (SIGNATURE KOBE): AUTOMATIC MID-RANGE FADEAWAY / PULL-UP
+                local inMidRange = (hoopDistNow >= 10.0 and hoopDistNow < r3 + 0.35)
+                local canDrainMid = defImpairedOrBit or (nearestDefDist >= 5.0) or (not blockerInLane and nearestDefDist >= 4.2 and hoopDistNow >= 13.5)
+                if hasShotCreation and inMidRange and (canDrainMid or shotClock <= 2.2) and (nowT - (BD.LastAutoShootAt or 0)) >= 0.30 then
                     BD.LastAutoShootAt = nowT
                     BD.KobePumpFakeUntil = 0
                     table.insert(outActs, { t = "holdStart", want = "jumper" })
                     return 0, 0, outActs
                 end
 
-                -- H. PRIORITY 4: UN-STEALABLE ANKLE-BREAKING DRIBBLE CHAIN & REACH COUNTER
-                local needCreationMove = (not hasShotCreation) and nearestDefDist <= 8.2
-                if nearestDef and (nearestDefDist <= 7.6 or anyEnemyReaching or needCreationMove) and not primaryImpaired and not mePlr.move then
-                    local bestDx, bestDy, openSign, isRetreat = computeBestDribbleEscape(mePlr, enemyList, simObj, hx, hy, courtW, courtL)
-                    local ballSecure = (ballObj and tonumber(ballObj.secure)) or 0
-                    local cdOk = (BD.ZeroDribbleCooldown or isMaxAutoPlayActive() or ((mePlr.moveCd or 0) <= 0.02))
-
-                    moveToward(myX + bestDx * 8.5, myY + bestDy * 8.5, 0.2)
-
-                    if cdOk and (anyEnemyReaching or ballSecure <= 0.10 or needCreationMove) and ((nowT - (BD.LastDribbleAt or 0)) >= (anyEnemyReaching and 0.04 or 0.12)) then
-                        BD.LastDribbleAt = nowT
-                        BD.KobePossMoves = possMoves + 1
-                        if (isRetreat or (hoopDistNow >= 15.0 and hoopDistNow <= 25.5 and (possMoves % 3 == 2))) and (nowT - (BD.LastStepAt or 0)) >= 0.34 then
-                            BD.LastStepAt = nowT
-                            table.insert(outActs, { t = "step" })
-                        else
-                            local bagCdTbl = type(mePlr.bagCd) == "table" and mePlr.bagCd or nil
-                            local order = anyEnemyReaching and { 2, 3, 1 } or { 2, 3, 1 }
-                            local pat = (BD.DribbleComboIdx or 0) % 3
-                            BD.DribbleComboIdx = (BD.DribbleComboIdx or 0) + 1
-                            local chosenB = anyEnemyReaching and 2 or (order[pat + 1] or 2)
-                            if bagCdTbl and not BD.ZeroDribbleCooldown and not isMaxAutoPlayActive() and (tonumber(bagCdTbl[chosenB]) or 0) > 0.02 then
-                                for _, altB in ipairs(order) do
-                                    if (tonumber(bagCdTbl[altB]) or 0) <= 0.02 then
-                                        chosenB = altB
-                                        break
-                                    end
-                                end
-                            end
-                            table.insert(outActs, { t = "dribble", b = chosenB, side = openSign, dx = outMx, dy = outMy })
-                        end
-                    end
-                    return outMx, outMy, outActs
-                end
-
-                -- If open lane inside 18 ft with defender behind/impaired, slash hard to the rim for a poster!
-                if not blockerInLane and hoopDistNow <= 18.0 and (nearestDefDist >= 4.2 or defImpairedOrBit) then
-                    moveToward(hx, hy + 1.6, 0.25)
-                    if hoopDistNow > dunkRange and (nowT - (BD.LastDribbleAt or 0)) >= 0.22 then
+                -- F. PRIORITY 4: SLASHING RIM DRIVE WHEN LANE OPENS INSIDE 20.5 FT
+                if not blockerInLane and hoopDistNow <= 20.5 and (nearestDefDist >= 3.6 or defImpairedOrBit) then
+                    moveToward(hx, hy + 1.4, 0.20)
+                    if hoopDistNow > dunkRange and not mePlr.move and (nowT - (BD.LastDribbleAt or 0)) >= 0.14 then
                         BD.LastDribbleAt = nowT
                         BD.KobePossMoves = possMoves + 1
                         table.insert(outActs, { t = "drive", dx = outMx, dy = outMy })
@@ -12175,13 +12137,54 @@ local BD = {
                     return outMx, outMy, outActs
                 end
 
-                -- Default Kobe Shooter Positioning: Aggressively hunt open 3-Point shooting spots!
-                local bestSpotX, bestSpotY = hx, hy + r3 + 1.5
+                -- G. PRIORITY 5: SMART PUMP-FAKE BAITING AGAINST TIGHT SHADOWING DEFENDERS
+                if not anyEnemyReaching
+                    and not mePlr.move
+                    and hoopDistNow >= 12.0 and hoopDistNow <= (r3 + 5.2)
+                    and nearestDef and not primaryImpaired
+                    and (nearestDef.z or 0) <= 0.10
+                    and nearestDefDist >= 2.8 and nearestDefDist <= 4.6
+                    and possMoves >= 2
+                    and (nowT - (BD.LastAutoShootAt or 0)) >= 0.40
+                    and (nowT - (BD.KobeLastFakeAt or 0)) >= 2.20 then
+                    BD.KobeLastFakeAt = nowT
+                    BD.KobePumpFakeUntil = nowT + 0.16
+                    BD.KobePossMoves = possMoves + 1
+                    table.insert(outActs, { t = "holdStart", want = "jumper" })
+                    return 0, 0, outActs
+                end
+
+                -- H. PRIORITY 6: GODLY ANKLE-BREAKER CHAIN & STEPBACK SHOT CREATION
+                if nearestDef and not defImpairedOrBit then
+                    local bestDx, bestDy, openSign, isRetreat = computeBestDribbleEscape(mePlr, enemyList, simObj, hx, hy, courtW, courtL)
+                    local cdOk = (BD.ZeroDribbleCooldown or isMaxAutoPlayActive() or ((mePlr.moveCd or 0) <= 0.02))
+                    moveToward(myX + bestDx * 7.5, myY + bestDy * 7.5, 0.15)
+
+                    if not mePlr.move and cdOk and ((nowT - (BD.LastDribbleAt or 0)) >= ((anyEnemyReaching or nearestDefDist <= 4.5) and 0.06 or 0.11)) then
+                        BD.LastDribbleAt = nowT
+                        BD.KobePossMoves = possMoves + 1
+                        local wantStepback = isRetreat or (hoopDistNow >= 16.5 and hoopDistNow <= (r3 + 1.5) and blockerInLane)
+                        if wantStepback and (nowT - (BD.LastStepAt or 0)) >= 0.25 then
+                            BD.LastStepAt = nowT
+                            table.insert(outActs, { t = "step" })
+                        else
+                            local order = { 2, 3, 1 }
+                            local pat = (BD.DribbleComboIdx or 0) % 3
+                            BD.DribbleComboIdx = (BD.DribbleComboIdx or 0) + 1
+                            local chosenB = anyEnemyReaching and 2 or (order[pat + 1] or 2)
+                            table.insert(outActs, { t = "dribble", b = chosenB, side = openSign, dx = outMx, dy = outMy })
+                        end
+                    end
+                    return outMx, outMy, outActs
+                end
+
+                -- I. Fallback: Sprint aggressively to best wide-open 3PT spot or rim!
+                local bestSpotX, bestSpotY = hx, hy + r3 + 1.2
                 local bestSpotScore = -9999
                 local offenseSpots = {
-                    { hx, hy + r3 + 1.4 },           -- Top of Key 3PT
-                    { hx - 16.5, hy + 18.6 },        -- Left Wing 3PT
-                    { hx + 16.5, hy + 18.6 },        -- Right Wing 3PT
+                    { hx, hy + r3 + 1.2 },           -- Top of Key 3PT
+                    { hx - 16.0, hy + 18.4 },        -- Left Wing 3PT
+                    { hx + 16.0, hy + 18.4 },        -- Right Wing 3PT
                     { 4.5, hy + 6.5 },               -- Left Corner 3PT
                     { courtW - 4.5, hy + 6.5 },      -- Right Corner 3PT
                 }
@@ -12194,7 +12197,7 @@ local BD = {
                         bestSpotX, bestSpotY = sp[1], sp[2]
                     end
                 end
-                moveToward(bestSpotX, bestSpotY, 0.30)
+                moveToward(bestSpotX, bestSpotY, 0.25)
                 return outMx, outMy, outActs
             end
 
@@ -12238,8 +12241,8 @@ local BD = {
                 for _, tm in ipairs(teammates) do
                     local tmToHandler = dist2D(tm.p.x, tm.p.y, enemyBallHandler.x, enemyBallHandler.y)
                     local tmToHoop = getHoopDist(tm.p.x, tm.p.y)
-                    -- Only switch off ball handler if teammate is genuinely between handler and hoop!
-                    if tmToHandler <= 2.3 and tmToHoop <= handlerToHoop + 0.8 and (tmToHandler + 3.5) < myToHandler then
+                    -- Only switch off ball handler if teammate is smothering <= 1.4 studs directly between handler & hoop
+                    if tmToHandler <= 1.4 and tmToHoop <= handlerToHoop + 0.5 and (tmToHandler + 3.8) < myToHandler then
                         mateGlued = true
                         break
                     end
@@ -12250,10 +12253,12 @@ local BD = {
                     for _, e in ipairs(enemies) do
                         if e.p ~= enemyBallHandler then
                             local eHoop = getHoopDist(e.p.x, e.p.y)
-                            local sc = (40 - eHoop) - (e.dist * 0.25)
-                            if sc > dangerScore then
-                                dangerScore = sc
-                                dangerEnemy = e.p
+                            if eHoop <= (r3 + 5.0) then
+                                local sc = (40 - eHoop) - (e.dist * 0.25)
+                                if sc > dangerScore then
+                                    dangerScore = sc
+                                    dangerEnemy = e.p
+                                end
                             end
                         end
                     end
@@ -12264,63 +12269,63 @@ local BD = {
             end
 
             if guardTarget and guardTarget.x and guardTarget.y then
-                -- Remember recent pump fakes so Kobe keeps feet planted and punishes with steals
-                if (guardTarget.fake or 0) > 0 then
+                -- Remember recent pump fakes so Kobe NEVER bites and immediately strips instead
+                if (guardTarget.fake or 0) > 0 or (guardTarget.gather and guardTarget.gather.fake == true) then
                     BD._kobeSawFakeAt = nowT
                 end
-                local recentFake = ((nowT - (BD._kobeSawFakeAt or 0)) <= 0.42)
+                local recentFake = ((nowT - (BD._kobeSawFakeAt or 0)) <= 0.48)
 
                 local toHxRaw = hx - guardTarget.x
                 local toHyRaw = hy - guardTarget.y
                 local toHLenRaw = math.max(math.sqrt(toHxRaw * toHxRaw + toHyRaw * toHyRaw), 0.1)
 
-                -- Gather handling: smother contest position, NEVER bite on ground pump fakes!
+                -- Gather handling: chest-to-chest smother contest, zero pump-fake bites, perfect block timing!
                 if guardTarget.gather then
-                    local contestX = guardTarget.x + (toHxRaw / toHLenRaw) * 1.15
-                    local contestY = guardTarget.y + (toHyRaw / toHLenRaw) * 1.15
-                    local closeToContest = moveToward(contestX, contestY, 0.12)
+                    local contestX = guardTarget.x + (toHxRaw / toHLenRaw) * 0.92
+                    local contestY = guardTarget.y + (toHyRaw / toHLenRaw) * 0.92
+                    local closeToContest = moveToward(contestX, contestY, 0.06)
                     local closeDist = dist2D(myX, myY, guardTarget.x, guardTarget.y)
 
-                    if closeToContest > 1.55 and (mePlr.slideCd or 0) <= 0 then
+                    if closeToContest > 0.85 and (mePlr.slideCd or 0) <= 0 then
                         mePlr.moveCd = 0
                         table.insert(outActs, { t = "slide", dx = outMx, dy = outMy })
                     end
 
-                    local isFake = (guardTarget.fake or 0) > 0
+                    local isFake = (guardTarget.fake or 0) > 0 or (guardTarget.gather.fake == true)
                     local gatherT = guardTarget.gather.t or 0
                     local groundT = guardTarget.gather.ground or 0.18
-                    local isAirborne = ((guardTarget.z or 0) > 0.08) or ((guardTarget.vz or 0) > 0.25)
+                    local isAirborne = ((guardTarget.z or 0) > 0.06) or ((guardTarget.vz or 0) > 0.20)
                     local fin = guardTarget.gather.fin or guardTarget.gather.kind
                     local isRimFinisher = (fin == "dunk" or fin == "layup" or fin == "euro" or fin == "float")
                     local bRad = (IsoConfig and IsoConfig.play and IsoConfig.play.bRad) or 5.2
 
                     -- Punish ground pump-fake hold with instant steal instead of jumping!
-                    if (isFake or (gatherT < groundT and not isAirborne)) and ballObj then
-                        local sRange = math.max(tonumber(BD.StealRange) or 5.2, 5.9)
-                        if closeDist <= sRange and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.14 then
+                    if (isFake or recentFake or (gatherT < groundT and not isAirborne)) and ballObj then
+                        local sRange = math.max(tonumber(BD.StealRange) or 5.2, 6.0)
+                        if closeDist <= sRange and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.12 then
                             BD.LastAutoStealAt = nowT
                             table.insert(outActs, { t = "tap" })
                         end
                     end
 
-                    -- Jump ONLY on committed shot (airborne, past ground pump-fake threshold, or active rim finisher)
+                    -- Jump ONLY on genuinely committed shot (airborne, past ground threshold without recent fake, or rim finisher)
                     local committedShot = isAirborne
-                        or (not recentFake and gatherT >= (groundT + 0.028))
-                        or (isRimFinisher and gatherT >= math.max(0.06, groundT * 0.65))
+                        or (not recentFake and gatherT >= (groundT + 0.032))
+                        or (isRimFinisher and gatherT >= math.max(0.055, groundT * 0.62))
 
-                    if not isFake and committedShot and closeDist <= (bRad + 1.55) and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.16 then
+                    if not isFake and committedShot and closeDist <= (bRad + 1.80) and (nowT - (BD.LastAutoBlockAt or 0)) >= 0.14 then
                         BD.LastAutoBlockAt = nowT
                         table.insert(outActs, { t = "jump" })
                     end
                     return outMx, outMy, outActs
                 end
 
-                -- Dynamic drive-lane intercept & smothering cushion
+                -- Tight velocity-mirroring clamps & drive-lane cutoffs (never overshoots quick crossovers)
                 local vx = guardTarget.vx or 0
                 local vy = guardTarget.vy or 0
                 local speed = math.sqrt(vx * vx + vy * vy)
                 local driveTowardHoop = (vx * toHxRaw + vy * toHyRaw) / toHLenRaw
-                local leadSec = (driveTowardHoop > 4.0) and 0.21 or ((speed > 4.0) and 0.18 or 0.10)
+                local leadSec = (driveTowardHoop > 3.0) and 0.15 or ((speed > 4.0) and 0.11 or 0.06)
 
                 local predX = guardTarget.x + vx * leadSec
                 local predY = guardTarget.y + vy * leadSec
@@ -12330,30 +12335,30 @@ local BD = {
                 local tHoopDist = getHoopDist(predX, predY)
 
                 local cushion
-                if driveTowardHoop > 4.0 then
-                    cushion = math.clamp(tHoopDist * 0.14, 1.35, 1.85)
-                elseif tHoopDist <= r3 + 2.0 then
-                    cushion = 1.48
+                if driveTowardHoop > 3.0 then
+                    cushion = math.clamp(tHoopDist * 0.10, 0.95, 1.35)
+                elseif tHoopDist <= r3 + 2.5 then
+                    cushion = 1.15
                 else
-                    cushion = 1.95
+                    cushion = 1.45
                 end
 
                 local gx = predX + (toHx / toHLen) * cushion
                 local gy = predY + (toHy / toHLen) * cushion
-                local dGuard = moveToward(gx, gy, 0.14)
+                local dGuard = moveToward(gx, gy, 0.08)
 
-                -- Quick lateral clamp slide when handler bursts or crosses over
-                if dGuard > 1.30 and (guardTarget.move ~= nil or speed > 6.5 or dGuard > 2.35) and (mePlr.slideCd or 0) <= 0 then
+                -- Instant clamp lateral slide whenever handler bursts, dribbles, or tries to create space
+                if (dGuard > 0.75 or guardTarget.move ~= nil or speed > 4.2) and (mePlr.slideCd or 0) <= 0 then
                     mePlr.moveCd = 0
                     table.insert(outActs, { t = "slide", dx = outMx, dy = outMy })
                 end
 
-                -- Relentless strip-on-sight steal whenever guarding the ball handler within reach
+                -- Relentless lockdown strip when guarding the ball handler within reach
                 if guardTarget == enemyBallHandler and ballObj then
                     local distToHandler = dist2D(myX, myY, guardTarget.x, guardTarget.y)
-                    local sRange = math.max(tonumber(BD.StealRange) or 5.2, 5.9)
-                    local canStrip = ((ballObj.secure or 0) <= 0.16 or (guardTarget.fake or 0) > 0 or recentFake)
-                    if distToHandler <= sRange and canStrip and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.14 then
+                    local sRange = math.max(tonumber(BD.StealRange) or 5.2, 6.0)
+                    local canStrip = ((ballObj.secure or 0) <= 0.18 or (guardTarget.fake or 0) > 0 or recentFake or guardTarget.move ~= nil)
+                    if distToHandler <= sRange and canStrip and (mePlr.reachCd or 0) <= 0 and (nowT - (BD.LastAutoStealAt or 0)) >= 0.12 then
                         BD.LastAutoStealAt = nowT
                         table.insert(outActs, { t = "tap" })
                     end
@@ -12417,8 +12422,11 @@ local BD = {
                                         packet.my = smy or 0
                                     end
                                     if type(sActs) == "table" then
+                                        local noPassKobe = isMaxAutoPlayActive()
                                         for _, act in ipairs(sActs) do
-                                            table.insert(packet.actions, act)
+                                            if not (noPassKobe and type(act) == "table" and act.t == "pass") then
+                                                table.insert(packet.actions, act)
+                                            end
                                         end
                                     end
                                 end
@@ -12909,54 +12917,60 @@ local BD = {
                         return
                     end
 
-                    -- 1. Auto Spin Style
+                    -- 1. Auto Spin Style (Never unlock or spin locked slots!)
                     if BD.AutoSpinStyle and type(d.slots) == "table" then
-                        local eqSlot = tonumber(d.equipped) or 1
-                        local slotObj = d.slots[eqSlot]
-                        if slotObj and slotObj.locked then
-                            pcall(IsoProfile.call, "lock", eqSlot)
-                        end
-                        local curStyleId = (slotObj and slotObj.style) or ""
-                        local curStyleDef = (IsoStyles and IsoStyles.BY_ID) and IsoStyles.BY_ID[curStyleId] or nil
-                        local curStyleName = curStyleDef and curStyleDef.name or ""
-
-                        local hitTarget = false
-                        for _, tName in ipairs(BD.TargetStyles or {}) do
-                            if string.upper(tostring(tName)) == string.upper(tostring(curStyleName)) or string.lower(tostring(tName)) == string.lower(tostring(curStyleId)) then
-                                hitTarget = true
-                                break
+                        local eqSlot = tonumber(d.equipped) or d.equipped or 1
+                        local slotObj = d.slots[eqSlot] or d.slots[tostring(eqSlot)]
+                        local isSlotLocked = slotObj and (slotObj.locked == true or slotObj.isLocked == true)
+                        if isSlotLocked then
+                            if BD._lastLockedStyleNotifySlot ~= eqSlot then
+                                BD._lastLockedStyleNotifySlot = eqSlot
+                                notify("Auto Spin Style", "Slot " .. tostring(eqSlot) .. " is locked — skipped! Switch to an unlocked slot to spin.", 4)
                             end
-                        end
-
-                        if hitTarget and curStyleId ~= "" then
-                            BD.AutoSpinStyle = false
-                            notify("Auto Spin Style", "Target Style Rolled: " .. tostring(curStyleName) .. "!", 5)
                         else
-                            local luckyCount = tonumber(d.luckySpins) or 0
-                            local normalCount = tonumber(d.spins) or 0
-                            local totalSpins = normalCount + luckyCount
-                            if totalSpins < 1 and BD.AutoBuySpinsCoins then
-                                local buyId = (IsoShop and IsoShop.QUICK and IsoShop.QUICK.normal) or "spin1"
-                                local buyRes = IsoProfile.call("buy", buyId)
-                                if type(buyRes) == "table" and buyRes.ok then
-                                    normalCount = normalCount + 1
-                                    totalSpins = totalSpins + 1
+                            BD._lastLockedStyleNotifySlot = nil
+                            local curStyleId = (slotObj and slotObj.style) or ""
+                            local curStyleDef = (IsoStyles and IsoStyles.BY_ID) and IsoStyles.BY_ID[curStyleId] or nil
+                            local curStyleName = curStyleDef and curStyleDef.name or ""
+
+                            local hitTarget = false
+                            for _, tName in ipairs(BD.TargetStyles or {}) do
+                                if string.upper(tostring(tName)) == string.upper(tostring(curStyleName)) or string.lower(tostring(tName)) == string.lower(tostring(curStyleId)) then
+                                    hitTarget = true
+                                    break
                                 end
                             end
-                            if totalSpins >= 1 then
-                                local mode = (luckyCount > 0) and "lucky" or "normal"
-                                local res = IsoProfile.call("spin", mode, eqSlot, curStyleId, true)
-                                if type(res) == "table" and not res.ok and res.confirm then
-                                    res = IsoProfile.call("spin", mode, eqSlot, tostring(res.confirm), true)
+
+                            if hitTarget and curStyleId ~= "" then
+                                BD.AutoSpinStyle = false
+                                notify("Auto Spin Style", "Target Style Rolled: " .. tostring(curStyleName) .. "!", 5)
+                            else
+                                local luckyCount = tonumber(d.luckySpins) or 0
+                                local normalCount = tonumber(d.spins) or 0
+                                local totalSpins = normalCount + luckyCount
+                                if totalSpins < 1 and BD.AutoBuySpinsCoins then
+                                    local buyId = (IsoShop and IsoShop.QUICK and IsoShop.QUICK.normal) or "spin1"
+                                    local buyRes = IsoProfile.call("buy", buyId)
+                                    if type(buyRes) == "table" and buyRes.ok then
+                                        normalCount = normalCount + 1
+                                        totalSpins = totalSpins + 1
+                                    end
                                 end
-                                if type(res) == "table" and res.ok and res.style then
-                                    local rolledDef = IsoStyles and IsoStyles.BY_ID and IsoStyles.BY_ID[res.style]
-                                    local rolledName = rolledDef and rolledDef.name or tostring(res.style)
-                                    for _, tName in ipairs(BD.TargetStyles or {}) do
-                                        if string.upper(tostring(tName)) == string.upper(tostring(rolledName)) or string.lower(tostring(tName)) == string.lower(tostring(res.style)) then
-                                            BD.AutoSpinStyle = false
-                                            notify("Auto Spin Style", "Rolled Target Style: " .. tostring(rolledName) .. "!", 5)
-                                            break
+                                if totalSpins >= 1 then
+                                    local mode = (luckyCount > 0) and "lucky" or "normal"
+                                    local res = IsoProfile.call("spin", mode, eqSlot, curStyleId, true)
+                                    if type(res) == "table" and not res.ok and res.confirm then
+                                        res = IsoProfile.call("spin", mode, eqSlot, tostring(res.confirm), true)
+                                    end
+                                    if type(res) == "table" and res.ok and res.style then
+                                        local rolledDef = IsoStyles and IsoStyles.BY_ID and IsoStyles.BY_ID[res.style]
+                                        local rolledName = rolledDef and rolledDef.name or tostring(res.style)
+                                        for _, tName in ipairs(BD.TargetStyles or {}) do
+                                            if string.upper(tostring(tName)) == string.upper(tostring(rolledName)) or string.lower(tostring(tName)) == string.lower(tostring(res.style)) then
+                                                BD.AutoSpinStyle = false
+                                                notify("Auto Spin Style", "Rolled Target Style: " .. tostring(rolledName) .. "!", 5)
+                                                break
+                                            end
                                         end
                                     end
                                 end
@@ -12964,55 +12978,61 @@ local BD = {
                         end
                     end
 
-                    -- 2. Auto Spin Ability
+                    -- 2. Auto Spin Ability (Never unlock or spin locked slots!)
                     if BD.AutoSpinAbility and type(d.abilities) == "table" and type(d.abilities.slots) == "table" then
                         local eqList = d.abilities.equipped
-                        local eqSlot = (type(eqList) == "table" and tonumber(eqList[1])) or 1
-                        local slotObj = d.abilities.slots[eqSlot]
-                        if slotObj and slotObj.locked then
-                            pcall(IsoProfile.call, "abilityLock", eqSlot)
-                        end
-                        local curAbilId = (slotObj and slotObj.id) or ""
-                        local curAbilDef = (IsoAbilities and IsoAbilities.BY_ID) and IsoAbilities.BY_ID[curAbilId] or nil
-                        local curAbilName = curAbilDef and curAbilDef.name or ""
-
-                        local hitTarget = false
-                        for _, tName in ipairs(BD.TargetAbilities or {}) do
-                            if string.upper(tostring(tName)) == string.upper(tostring(curAbilName)) or string.lower(tostring(tName)) == string.lower(tostring(curAbilId)) then
-                                hitTarget = true
-                                break
+                        local eqSlot = (type(eqList) == "table" and (tonumber(eqList[1]) or eqList[1])) or 1
+                        local slotObj = d.abilities.slots[eqSlot] or d.abilities.slots[tostring(eqSlot)]
+                        local isAbilLocked = slotObj and (slotObj.locked == true or slotObj.isLocked == true)
+                        if isAbilLocked then
+                            if BD._lastLockedAbilNotifySlot ~= eqSlot then
+                                BD._lastLockedAbilNotifySlot = eqSlot
+                                notify("Auto Spin Ability", "Slot " .. tostring(eqSlot) .. " is locked — skipped! Switch to an unlocked slot to spin.", 4)
                             end
-                        end
-
-                        if hitTarget and curAbilId ~= "" then
-                            BD.AutoSpinAbility = false
-                            notify("Auto Spin Ability", "Target Ability Rolled: " .. tostring(curAbilName) .. "!", 5)
                         else
-                            local luckyCount = tonumber(d.abilities.luckySpins) or 0
-                            local normalCount = tonumber(d.abilities.spins) or 0
-                            local totalSpins = normalCount + luckyCount
-                            if totalSpins < 1 and BD.AutoBuySpinsCoins then
-                                local buyId = (IsoShop and IsoShop.QUICK_ABILITY and IsoShop.QUICK_ABILITY.normal) or "aspin1"
-                                local buyRes = IsoProfile.call("buy", buyId)
-                                if type(buyRes) == "table" and buyRes.ok then
-                                    normalCount = normalCount + 1
-                                    totalSpins = totalSpins + 1
+                            BD._lastLockedAbilNotifySlot = nil
+                            local curAbilId = (slotObj and slotObj.id) or ""
+                            local curAbilDef = (IsoAbilities and IsoAbilities.BY_ID) and IsoAbilities.BY_ID[curAbilId] or nil
+                            local curAbilName = curAbilDef and curAbilDef.name or ""
+
+                            local hitTarget = false
+                            for _, tName in ipairs(BD.TargetAbilities or {}) do
+                                if string.upper(tostring(tName)) == string.upper(tostring(curAbilName)) or string.lower(tostring(tName)) == string.lower(tostring(curAbilId)) then
+                                    hitTarget = true
+                                    break
                                 end
                             end
-                            if totalSpins >= 1 then
-                                local mode = (luckyCount > 0) and "lucky" or "normal"
-                                local res = IsoProfile.call("abilitySpin", mode, eqSlot, curAbilId, true)
-                                if type(res) == "table" and not res.ok and res.confirm then
-                                    res = IsoProfile.call("abilitySpin", mode, eqSlot, tostring(res.confirm), true)
+
+                            if hitTarget and curAbilId ~= "" then
+                                BD.AutoSpinAbility = false
+                                notify("Auto Spin Ability", "Target Ability Rolled: " .. tostring(curAbilName) .. "!", 5)
+                            else
+                                local luckyCount = tonumber(d.abilities.luckySpins) or 0
+                                local normalCount = tonumber(d.abilities.spins) or 0
+                                local totalSpins = normalCount + luckyCount
+                                if totalSpins < 1 and BD.AutoBuySpinsCoins then
+                                    local buyId = (IsoShop and IsoShop.QUICK_ABILITY and IsoShop.QUICK_ABILITY.normal) or "aspin1"
+                                    local buyRes = IsoProfile.call("buy", buyId)
+                                    if type(buyRes) == "table" and buyRes.ok then
+                                        normalCount = normalCount + 1
+                                        totalSpins = totalSpins + 1
+                                    end
                                 end
-                                if type(res) == "table" and res.ok and res.ability then
-                                    local rolledDef = IsoAbilities and IsoAbilities.BY_ID and IsoAbilities.BY_ID[res.ability]
-                                    local rolledName = rolledDef and rolledDef.name or tostring(res.ability)
-                                    for _, tName in ipairs(BD.TargetAbilities or {}) do
-                                        if string.upper(tostring(tName)) == string.upper(tostring(rolledName)) or string.lower(tostring(tName)) == string.lower(tostring(res.ability)) then
-                                            BD.AutoSpinAbility = false
-                                            notify("Auto Spin Ability", "Rolled Target Ability: " .. tostring(rolledName) .. "!", 5)
-                                            break
+                                if totalSpins >= 1 then
+                                    local mode = (luckyCount > 0) and "lucky" or "normal"
+                                    local res = IsoProfile.call("abilitySpin", mode, eqSlot, curAbilId, true)
+                                    if type(res) == "table" and not res.ok and res.confirm then
+                                        res = IsoProfile.call("abilitySpin", mode, eqSlot, tostring(res.confirm), true)
+                                    end
+                                    if type(res) == "table" and res.ok and res.ability then
+                                        local rolledDef = IsoAbilities and IsoAbilities.BY_ID and IsoAbilities.BY_ID[res.ability]
+                                        local rolledName = rolledDef and rolledDef.name or tostring(res.ability)
+                                        for _, tName in ipairs(BD.TargetAbilities or {}) do
+                                            if string.upper(tostring(tName)) == string.upper(tostring(rolledName)) or string.lower(tostring(tName)) == string.lower(tostring(res.ability)) then
+                                                BD.AutoSpinAbility = false
+                                                notify("Auto Spin Ability", "Rolled Target Ability: " .. tostring(rolledName) .. "!", 5)
+                                                break
+                                            end
                                         end
                                     end
                                 end
@@ -13828,6 +13848,7 @@ end)()
     end)
     createToggle(farmSec, "Auto Spin Style", false, function(val)
         BD.AutoSpinStyle = val
+        BD._lastLockedStyleNotifySlot = nil
     end)
     createMultiDropdown(farmSec, "Target Style", {
         "THE GLITCH",
@@ -13850,6 +13871,7 @@ end)()
     end)
     createToggle(farmSec, "Auto Spin Ability", false, function(val)
         BD.AutoSpinAbility = val
+        BD._lastLockedAbilNotifySlot = nil
     end)
     createMultiDropdown(farmSec, "Target Ability", {
         "GLITCH STEP",
