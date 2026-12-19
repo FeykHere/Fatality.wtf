@@ -1,0 +1,942 @@
+-- fatality.wtf | Intro & Loader (Monochrome Native UI)
+
+if type(getgenv) ~= "function" or type(loadstring) ~= "function" then
+    warn("[fatality.wtf] Executor is missing getgenv/loadstring.")
+    return
+end
+
+local env = getgenv()
+if env.FatalityWtf_IntroCleanup then
+    pcall(env.FatalityWtf_IntroCleanup)
+end
+
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+
+local CONFIG = {
+    Title = "fatality.wtf",
+    Subtitle = "Authorized script launcher",
+    ButtonTitle = "> Load Fatality.wtf",
+    ButtonDesc = "Initialize loader and verify session",
+    TargetUrl = env.FatalityWtf_LoadUrl
+        or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua",
+
+    Sounds = {
+        Enabled = true,
+        Hover = "rbxassetid://9120299810",
+        Click = "rbxassetid://139246456147301",
+        Glitch = {
+            "rbxassetid://131507757356742",
+            "rbxassetid://140043289814504",
+            "rbxassetid://129687541350237",
+        },
+    },
+
+    CardSize = UDim2.fromOffset(370, 320),
+    LoaderSize = UDim2.fromOffset(557, 254),
+    BlurTarget = 24,
+
+    -- Strictly monochrome black, white & neutral grey palette
+    Colors = {
+        Bg = Color3.fromRGB(0, 0, 0),
+        Surface = Color3.fromRGB(10, 10, 10),
+        SurfaceHover = Color3.fromRGB(28, 28, 28),
+        Track = Color3.fromRGB(16, 16, 16),
+        TrackBorder = Color3.fromRGB(72, 72, 72),
+        White = Color3.fromRGB(255, 255, 255),
+        Black = Color3.fromRGB(0, 0, 0),
+        Muted = Color3.fromRGB(165, 165, 165),
+        Subtle = Color3.fromRGB(115, 115, 115),
+        Divider = Color3.fromRGB(58, 58, 58),
+        GhostLight = Color3.fromRGB(215, 215, 215),
+        GhostMid = Color3.fromRGB(130, 130, 130),
+    },
+}
+
+local random = math.random
+local centerPos = UDim2.fromScale(0.5, 0.5)
+
+local function resolveGuiParent()
+    if type(gethui) == "function" then
+        local ok, res = pcall(gethui)
+        if ok and res then return res end
+    end
+    return CoreGui
+end
+
+local guiParent = resolveGuiParent()
+
+local alive = true
+local ready = false
+local busy = false
+local morphing = false
+local glitchToken = 0
+local connections = {}
+
+local function track(conn)
+    if conn then table.insert(connections, conn) end
+    return conn
+end
+
+local function tween(inst, duration, props, style, dir)
+    local info = TweenInfo.new(
+        duration,
+        style or Enum.EasingStyle.Quad,
+        dir or Enum.EasingDirection.Out
+    )
+    local t = TweenService:Create(inst, info, props)
+    t:Play()
+    return t
+end
+
+-- Root ScreenGui (IgnoreGuiInset + solid black oversized backdrop covers 100% of screen)
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "FatalityWtfIntro"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 2147483646
+screenGui.Parent = guiParent
+
+local blur = Instance.new("BlurEffect")
+blur.Name = "FatalityWtfBlur"
+blur.Size = CONFIG.BlurTarget
+blur.Parent = Lighting
+
+-- Immediate 100% solid pure black fullscreen background
+local backdrop = Instance.new("Frame")
+backdrop.Name = "Backdrop"
+backdrop.Position = UDim2.fromOffset(-4, -4)
+backdrop.Size = UDim2.new(1, 8, 1, 8)
+backdrop.BackgroundColor3 = CONFIG.Colors.Black
+backdrop.BackgroundTransparency = 0
+backdrop.BorderSizePixel = 0
+backdrop.Active = true
+backdrop.ZIndex = 1
+backdrop.Parent = screenGui
+
+-- Opening black flash overlay
+local flashOverlay = Instance.new("Frame")
+flashOverlay.Name = "FlashOverlay"
+flashOverlay.Position = UDim2.fromOffset(-4, -4)
+flashOverlay.Size = UDim2.new(1, 8, 1, 8)
+flashOverlay.BackgroundColor3 = CONFIG.Colors.Black
+flashOverlay.BackgroundTransparency = 0
+flashOverlay.BorderSizePixel = 0
+flashOverlay.ZIndex = 50
+flashOverlay.Parent = screenGui
+
+-- Main card
+local card = Instance.new("Frame")
+card.Name = "Card"
+card.AnchorPoint = Vector2.new(0.5, 0.5)
+card.Position = centerPos
+card.Size = CONFIG.CardSize
+card.BackgroundColor3 = CONFIG.Colors.Bg
+card.BackgroundTransparency = 0
+card.BorderSizePixel = 0
+card.ClipsDescendants = true
+card.ZIndex = 10
+card.Parent = screenGui
+
+local cardStroke = Instance.new("UIStroke")
+cardStroke.Color = CONFIG.Colors.White
+cardStroke.Thickness = 2
+cardStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+cardStroke.LineJoinMode = Enum.LineJoinMode.Miter
+cardStroke.Transparency = 0
+cardStroke.Parent = card
+
+-- Subtle monochrome scanlines
+local scanLayer = Instance.new("Frame")
+scanLayer.Name = "Scanlines"
+scanLayer.Size = UDim2.fromScale(1, 1)
+scanLayer.BackgroundTransparency = 1
+scanLayer.ZIndex = 11
+scanLayer.Parent = card
+
+for y = 0, 320, 6 do
+    local line = Instance.new("Frame")
+    line.Size = UDim2.new(1, 0, 0, 1)
+    line.Position = UDim2.fromOffset(0, y)
+    line.BackgroundColor3 = CONFIG.Colors.White
+    line.BackgroundTransparency = 0.965
+    line.BorderSizePixel = 0
+    line.ZIndex = 11
+    line.Parent = scanLayer
+end
+
+-- Audio pools
+local soundPool = {}
+local hoverSoundPool = {}
+if CONFIG.Sounds.Enabled then
+    for i, id in ipairs(CONFIG.Sounds.Glitch) do
+        pcall(function()
+            local s = Instance.new("Sound")
+            s.SoundId = id
+            s.Volume = 0.10
+            s.Parent = screenGui
+            soundPool[i] = s
+
+            local hs = Instance.new("Sound")
+            hs.SoundId = id
+            hs.Volume = 0.035
+            hs.Parent = screenGui
+            hoverSoundPool[i] = hs
+        end)
+    end
+end
+
+local function playGlitchSound()
+    if not alive or not CONFIG.Sounds.Enabled or #soundPool == 0 then return end
+    local s = soundPool[random(1, #soundPool)]
+    if s then pcall(function() s:Stop(); s:Play() end) end
+end
+
+local hoverIdx = 0
+local function playHoverGlitchSound()
+    if not alive or not CONFIG.Sounds.Enabled or #hoverSoundPool == 0 then return end
+    hoverIdx = (hoverIdx % #hoverSoundPool) + 1
+    local s = hoverSoundPool[hoverIdx]
+    if s then pcall(function() s:Stop(); s:Play() end) end
+end
+
+local function playSound(id, vol)
+    if not alive or not CONFIG.Sounds.Enabled then return end
+    pcall(function()
+        local s = Instance.new("Sound")
+        s.SoundId = id
+        s.Volume = vol or 0.15
+        s.Parent = screenGui
+        s:Play()
+        task.delay(2.5, function()
+            if s and s.Parent then s:Destroy() end
+        end)
+    end)
+end
+
+local function makeLabel(parent, name, pos, size, text, textSize, color, align, zIndex)
+    local l = Instance.new("TextLabel")
+    l.Name = name
+    l.BackgroundTransparency = 1
+    l.BorderSizePixel = 0
+    l.Position = pos
+    l.Size = size
+    l.Font = Enum.Font.Code
+    l.Text = text
+    l.TextSize = textSize or 12
+    l.TextColor3 = color or CONFIG.Colors.White
+    l.TextXAlignment = align or Enum.TextXAlignment.Left
+    l.TextYAlignment = Enum.TextYAlignment.Center
+    l.TextTransparency = 1
+    l.ZIndex = zIndex or 15
+    l.Parent = parent
+    return l
+end
+
+-- =========================
+-- INTRO LAYER
+-- =========================
+local introLayer = Instance.new("Frame")
+introLayer.Name = "IntroLayer"
+introLayer.Size = UDim2.fromScale(1, 1)
+introLayer.BackgroundTransparency = 1
+introLayer.ZIndex = 15
+introLayer.Parent = card
+
+-- Monochrome glitch ghost layers for title
+local titleGhostA = makeLabel(
+    introLayer, "TitleGhostA",
+    UDim2.fromOffset(22, 24), UDim2.fromOffset(250, 24),
+    CONFIG.Title, 20, CONFIG.Colors.GhostLight, Enum.TextXAlignment.Left, 15
+)
+local titleGhostB = makeLabel(
+    introLayer, "TitleGhostB",
+    UDim2.fromOffset(26, 24), UDim2.fromOffset(250, 24),
+    CONFIG.Title, 20, CONFIG.Colors.GhostMid, Enum.TextXAlignment.Left, 15
+)
+local titleLabel = makeLabel(
+    introLayer, "Title",
+    UDim2.fromOffset(24, 24), UDim2.fromOffset(250, 24),
+    CONFIG.Title, 20, CONFIG.Colors.White, Enum.TextXAlignment.Left, 16
+)
+
+local subtitleLabel = makeLabel(
+    introLayer, "Subtitle",
+    UDim2.fromOffset(24, 50), UDim2.fromOffset(260, 16),
+    CONFIG.Subtitle, 11, CONFIG.Colors.Muted, Enum.TextXAlignment.Left, 16
+)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Name = "CloseButton"
+closeBtn.Position = UDim2.new(1, -46, 0, 22)
+closeBtn.Size = UDim2.fromOffset(28, 28)
+closeBtn.BackgroundColor3 = CONFIG.Colors.White
+closeBtn.BackgroundTransparency = 1
+closeBtn.BorderSizePixel = 0
+closeBtn.AutoButtonColor = false
+closeBtn.Font = Enum.Font.Code
+closeBtn.Text = "X"
+closeBtn.TextSize = 14
+closeBtn.TextColor3 = CONFIG.Colors.White
+closeBtn.TextTransparency = 1
+closeBtn.ZIndex = 20
+closeBtn.Parent = introLayer
+
+local closeStroke = Instance.new("UIStroke")
+closeStroke.Color = CONFIG.Colors.Divider
+closeStroke.Thickness = 1
+closeStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+closeStroke.Transparency = 1
+closeStroke.Parent = closeBtn
+
+local headerDivider = Instance.new("Frame")
+headerDivider.Name = "HeaderDivider"
+headerDivider.Position = UDim2.fromOffset(24, 82)
+headerDivider.Size = UDim2.new(1, -48, 0, 1)
+headerDivider.BackgroundColor3 = CONFIG.Colors.Divider
+headerDivider.BackgroundTransparency = 1
+headerDivider.BorderSizePixel = 0
+headerDivider.ZIndex = 16
+headerDivider.Parent = introLayer
+
+local infoKey1 = makeLabel(
+    introLayer, "InfoKey1",
+    UDim2.fromOffset(24, 106), UDim2.fromOffset(90, 16),
+    "STATUS", 10, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 16
+)
+local infoVal1 = makeLabel(
+    introLayer, "InfoVal1",
+    UDim2.fromOffset(114, 106), UDim2.fromOffset(230, 16),
+    "READY", 10, CONFIG.Colors.White, Enum.TextXAlignment.Left, 16
+)
+
+local infoKey2 = makeLabel(
+    introLayer, "InfoKey2",
+    UDim2.fromOffset(24, 126), UDim2.fromOffset(90, 16),
+    "TARGET", 10, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 16
+)
+local infoVal2 = makeLabel(
+    introLayer, "InfoVal2",
+    UDim2.fromOffset(114, 126), UDim2.fromOffset(230, 16),
+    "fatality.wtf", 10, CONFIG.Colors.Muted, Enum.TextXAlignment.Left, 16
+)
+
+-- Single primary action button (pure monochrome)
+local loadBtn = Instance.new("TextButton")
+loadBtn.Name = "LoadFatality"
+loadBtn.Position = UDim2.fromOffset(24, 178)
+loadBtn.Size = UDim2.new(1, -48, 0, 60)
+loadBtn.BackgroundColor3 = CONFIG.Colors.Surface
+loadBtn.BackgroundTransparency = 1
+loadBtn.BorderSizePixel = 0
+loadBtn.AutoButtonColor = false
+loadBtn.Text = ""
+loadBtn.ZIndex = 18
+loadBtn.Parent = introLayer
+
+local loadStroke = Instance.new("UIStroke")
+loadStroke.Color = CONFIG.Colors.White
+loadStroke.Thickness = 1
+loadStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+loadStroke.LineJoinMode = Enum.LineJoinMode.Miter
+loadStroke.Transparency = 1
+loadStroke.Parent = loadBtn
+
+local loadAccentBar = Instance.new("Frame")
+loadAccentBar.Name = "AccentBar"
+loadAccentBar.Size = UDim2.new(0, 3, 1, 0)
+loadAccentBar.BackgroundColor3 = CONFIG.Colors.White
+loadAccentBar.BackgroundTransparency = 1
+loadAccentBar.BorderSizePixel = 0
+loadAccentBar.ZIndex = 19
+loadAccentBar.Parent = loadBtn
+
+local loadTitle = makeLabel(
+    loadBtn, "Title",
+    UDim2.fromOffset(16, 12), UDim2.new(1, -28, 0, 20),
+    CONFIG.ButtonTitle, 14, CONFIG.Colors.White, Enum.TextXAlignment.Left, 19
+)
+local loadDesc = makeLabel(
+    loadBtn, "Description",
+    UDim2.fromOffset(16, 33), UDim2.new(1, -28, 0, 16),
+    CONFIG.ButtonDesc, 10, CONFIG.Colors.Muted, Enum.TextXAlignment.Left, 19
+)
+
+local footerDivider = Instance.new("Frame")
+footerDivider.Name = "FooterDivider"
+footerDivider.Position = UDim2.new(0, 24, 1, -42)
+footerDivider.Size = UDim2.new(1, -48, 0, 1)
+footerDivider.BackgroundColor3 = CONFIG.Colors.Divider
+footerDivider.BackgroundTransparency = 1
+footerDivider.BorderSizePixel = 0
+footerDivider.ZIndex = 16
+footerDivider.Parent = introLayer
+
+local footerLeft = makeLabel(
+    introLayer, "FooterLeft",
+    UDim2.new(0, 24, 1, -32), UDim2.fromOffset(160, 18),
+    CONFIG.Title, 9, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 16
+)
+local footerRight = makeLabel(
+    introLayer, "FooterRight",
+    UDim2.new(1, -184, 1, -32), UDim2.fromOffset(160, 18),
+    "[ESC / X] CLOSE", 9, CONFIG.Colors.Subtle, Enum.TextXAlignment.Right, 16
+)
+
+-- =========================
+-- LOADER LAYER (strictly black & white)
+-- =========================
+local loaderLayer = Instance.new("Frame")
+loaderLayer.Name = "LoaderLayer"
+loaderLayer.Size = UDim2.fromScale(1, 1)
+loaderLayer.BackgroundTransparency = 1
+loaderLayer.Visible = false
+loaderLayer.ZIndex = 20
+loaderLayer.Parent = card
+
+local loaderTitle = makeLabel(
+    loaderLayer, "LoaderTitle",
+    UDim2.fromOffset(32, 26), UDim2.fromOffset(260, 24),
+    CONFIG.Title, 18, CONFIG.Colors.White, Enum.TextXAlignment.Left, 21
+)
+
+local loaderTitleBar = Instance.new("Frame")
+loaderTitleBar.Position = UDim2.fromOffset(32, 52)
+loaderTitleBar.Size = UDim2.fromOffset(32, 2)
+loaderTitleBar.BackgroundColor3 = CONFIG.Colors.White
+loaderTitleBar.BackgroundTransparency = 1
+loaderTitleBar.BorderSizePixel = 0
+loaderTitleBar.ZIndex = 21
+loaderTitleBar.Parent = loaderLayer
+
+local loaderBadge = makeLabel(
+    loaderLayer, "LoaderBadge",
+    UDim2.new(1, -172, 0, 28), UDim2.fromOffset(140, 20),
+    "[ LOADING ]", 10, CONFIG.Colors.White, Enum.TextXAlignment.Right, 21
+)
+
+local loaderDivider = Instance.new("Frame")
+loaderDivider.Position = UDim2.fromOffset(32, 68)
+loaderDivider.Size = UDim2.new(1, -64, 0, 1)
+loaderDivider.BackgroundColor3 = CONFIG.Colors.Divider
+loaderDivider.BackgroundTransparency = 1
+loaderDivider.BorderSizePixel = 0
+loaderDivider.ZIndex = 21
+loaderDivider.Parent = loaderLayer
+
+local loaderStatus = makeLabel(
+    loaderLayer, "LoaderStatus",
+    UDim2.fromOffset(32, 102), UDim2.new(1, -140, 0, 20),
+    "| Initializing runtime...", 12, CONFIG.Colors.White, Enum.TextXAlignment.Left, 21
+)
+
+local loaderPercent = makeLabel(
+    loaderLayer, "LoaderPercent",
+    UDim2.new(1, -104, 0, 102), UDim2.fromOffset(72, 20),
+    "0%", 12, CONFIG.Colors.White, Enum.TextXAlignment.Right, 21
+)
+
+local progressTrack = Instance.new("Frame")
+progressTrack.Name = "ProgressTrack"
+progressTrack.Position = UDim2.fromOffset(32, 134)
+progressTrack.Size = UDim2.new(1, -64, 0, 8)
+progressTrack.BackgroundColor3 = CONFIG.Colors.Track
+progressTrack.BackgroundTransparency = 1
+progressTrack.BorderSizePixel = 0
+progressTrack.ClipsDescendants = true
+progressTrack.ZIndex = 21
+progressTrack.Parent = loaderLayer
+
+local progressTrackStroke = Instance.new("UIStroke")
+progressTrackStroke.Color = CONFIG.Colors.TrackBorder
+progressTrackStroke.Thickness = 1
+progressTrackStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+progressTrackStroke.Transparency = 1
+progressTrackStroke.Parent = progressTrack
+
+local progressFill = Instance.new("Frame")
+progressFill.Name = "Fill"
+progressFill.Size = UDim2.fromScale(0, 1)
+progressFill.BackgroundColor3 = CONFIG.Colors.White
+progressFill.BackgroundTransparency = 1
+progressFill.BorderSizePixel = 0
+progressFill.ZIndex = 22
+progressFill.Parent = progressTrack
+
+local loaderDetail = makeLabel(
+    loaderLayer, "LoaderDetail",
+    UDim2.fromOffset(32, 152), UDim2.new(1, -64, 0, 18),
+    "> standby", 10, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 21
+)
+
+local loaderFooterLeft = makeLabel(
+    loaderLayer, "LoaderFooterLeft",
+    UDim2.new(0, 32, 1, -38), UDim2.fromOffset(340, 18),
+    "INITIALIZING SESSION", 9, CONFIG.Colors.Subtle, Enum.TextXAlignment.Left, 21
+)
+
+local loaderElapsed = makeLabel(
+    loaderLayer, "LoaderElapsed",
+    UDim2.new(1, -122, 1, -38), UDim2.fromOffset(90, 18),
+    "0.00s", 9, CONFIG.Colors.Muted, Enum.TextXAlignment.Right, 21
+)
+
+-- =========================
+-- MONOCHROME GLITCH SLICES
+-- =========================
+local glitchSlices = {}
+for i = 1, 4 do
+    local bar = Instance.new("Frame")
+    bar.Name = "GlitchSlice" .. i
+    bar.BorderSizePixel = 0
+    bar.BackgroundColor3 = (i % 2 == 0) and CONFIG.Colors.GhostLight or CONFIG.Colors.White
+    bar.BackgroundTransparency = 1
+    bar.Visible = false
+    bar.ZIndex = 30
+    bar.Parent = card
+    glitchSlices[i] = bar
+end
+
+local function resetGlitchVisuals()
+    card.Position = centerPos
+    titleGhostA.TextTransparency = 1
+    titleGhostB.TextTransparency = 1
+    titleGhostA.Position = UDim2.fromOffset(22, 24)
+    titleGhostB.Position = UDim2.fromOffset(26, 24)
+    for _, bar in ipairs(glitchSlices) do
+        bar.Visible = false
+    end
+end
+
+local function triggerGlitch(intensity, duration, withSound)
+    if not alive or morphing then return end
+    glitchToken += 1
+    local myToken = glitchToken
+    intensity = intensity or 6
+    duration = duration or 0.06
+
+    local dx = random(-intensity, intensity)
+    local dy = random(-math.max(1, math.floor(intensity * 0.6)), math.max(1, math.floor(intensity * 0.6)))
+    card.Position = UDim2.new(0.5, dx, 0.5, dy)
+
+    if introLayer.Visible then
+        titleGhostA.TextTransparency = 0.45
+        titleGhostB.TextTransparency = 0.55
+        titleGhostA.Position = UDim2.fromOffset(24 - random(2, 6), 24 + random(-1, 1))
+        titleGhostB.Position = UDim2.fromOffset(24 + random(2, 6), 24 + random(-1, 1))
+    end
+
+    local cardH = card.AbsoluteSize.Y > 0 and card.AbsoluteSize.Y or 320
+    local sliceCount = random(1, #glitchSlices)
+    for i = 1, #glitchSlices do
+        local bar = glitchSlices[i]
+        if i <= sliceCount then
+            local h = random(1, 3)
+            local y = random(8, math.max(10, math.floor(cardH - 8)))
+            local w = random(25, 90) / 100
+            local x = random(0, math.floor((1 - w) * 100)) / 100
+            bar.Position = UDim2.fromScale(x, 0) + UDim2.fromOffset(0, y)
+            bar.Size = UDim2.new(w, 0, 0, h)
+            bar.BackgroundColor3 = (random(1, 2) == 1) and CONFIG.Colors.White or CONFIG.Colors.GhostMid
+            bar.BackgroundTransparency = random(40, 75) / 100
+            bar.Visible = true
+        else
+            bar.Visible = false
+        end
+    end
+
+    if withSound then
+        playGlitchSound()
+    end
+
+    task.delay(duration, function()
+        if not alive or myToken ~= glitchToken then return end
+        resetGlitchVisuals()
+    end)
+end
+
+local function destroyIntro()
+    if not alive then return end
+    alive = false
+    ready = false
+    morphing = true
+
+    for _, conn in ipairs(connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(connections)
+
+    if env.FatalityWtf_IntroCleanup == destroyIntro then
+        env.FatalityWtf_IntroCleanup = nil
+    end
+
+    if screenGui and screenGui.Parent then
+        screenGui:Destroy()
+    end
+    if blur and blur.Parent then
+        blur:Destroy()
+    end
+end
+
+env.FatalityWtf_IntroCleanup = destroyIntro
+
+local function closeGui()
+    if not alive or busy then return end
+    busy = true
+    ready = false
+    morphing = true
+    resetGlitchVisuals()
+
+    local d = 0.25
+    tween(blur, d, { Size = 0 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+    tween(backdrop, d, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+    tween(card, d, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+    tween(cardStroke, d, { Transparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+
+    for _, v in ipairs(card:GetDescendants()) do
+        if v:IsA("TextLabel") or v:IsA("TextButton") then
+            tween(v, d, { TextTransparency = 1, BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        elseif v:IsA("Frame") then
+            tween(v, d, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        elseif v:IsA("UIStroke") then
+            tween(v, d, { Transparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        end
+    end
+
+    task.wait(d + 0.05)
+    destroyIntro()
+end
+
+-- Monochrome hover states
+track(loadBtn.MouseEnter:Connect(function()
+    if not ready or busy or morphing then return end
+    playSound(CONFIG.Sounds.Hover, 0.14)
+    playHoverGlitchSound()
+    triggerGlitch(4, 0.06, false)
+
+    tween(loadBtn, 0.12, { BackgroundColor3 = CONFIG.Colors.SurfaceHover, BackgroundTransparency = 0 })
+    tween(loadStroke, 0.12, { Color = CONFIG.Colors.White, Transparency = 0 })
+    tween(loadAccentBar, 0.12, { Size = UDim2.new(0, 5, 1, 0), BackgroundTransparency = 0 })
+    tween(loadTitle, 0.12, { TextColor3 = CONFIG.Colors.White })
+    tween(loadDesc, 0.12, { TextColor3 = CONFIG.Colors.GhostLight })
+end))
+
+track(loadBtn.MouseLeave:Connect(function()
+    if not ready or busy or morphing then return end
+    tween(loadBtn, 0.12, { BackgroundColor3 = CONFIG.Colors.Surface, BackgroundTransparency = 0 })
+    tween(loadStroke, 0.12, { Color = CONFIG.Colors.White, Transparency = 0.4 })
+    tween(loadAccentBar, 0.12, { Size = UDim2.new(0, 3, 1, 0), BackgroundTransparency = 0.2 })
+    tween(loadTitle, 0.12, { TextColor3 = CONFIG.Colors.White })
+    tween(loadDesc, 0.12, { TextColor3 = CONFIG.Colors.Muted })
+end))
+
+track(closeBtn.MouseEnter:Connect(function()
+    if not ready or busy or morphing then return end
+    playSound(CONFIG.Sounds.Hover, 0.12)
+    tween(closeBtn, 0.12, { BackgroundTransparency = 0, TextColor3 = CONFIG.Colors.Black })
+    tween(closeStroke, 0.12, { Color = CONFIG.Colors.White, Transparency = 0 })
+end))
+
+track(closeBtn.MouseLeave:Connect(function()
+    if not ready or busy or morphing then return end
+    tween(closeBtn, 0.12, { BackgroundTransparency = 1, TextColor3 = CONFIG.Colors.White })
+    tween(closeStroke, 0.12, { Color = CONFIG.Colors.Divider, Transparency = 0.2 })
+end))
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or not ready or busy then return end
+    if input.KeyCode == Enum.KeyCode.Escape then
+        playSound(CONFIG.Sounds.Click, 0.25)
+        closeGui()
+    end
+end))
+
+local SPINNER = { "|", "/", "-", "\\" }
+local GLITCH_CHARS = { "#", "%", "&", "?", "/", "_", "0", "1" }
+
+local function scrambleText(label, targetText, prefix, duration)
+    local start = tick()
+    local len = #targetText
+    while alive and tick() - start < duration do
+        local p = (tick() - start) / duration
+        local reveal = math.floor(p * len)
+        local out = table.create(len)
+        for i = 1, len do
+            local ch = string.sub(targetText, i, i)
+            if i <= reveal or ch == " " then
+                out[i] = ch
+            else
+                out[i] = GLITCH_CHARS[random(1, #GLITCH_CHARS)]
+            end
+        end
+        label.Text = (prefix or "") .. table.concat(out)
+        task.wait(0.03)
+    end
+    if alive then
+        label.Text = (prefix or "") .. targetText
+    end
+end
+
+local function morphAndLoad()
+    if busy or not ready then return end
+    busy = true
+    ready = false
+    morphing = true
+    resetGlitchVisuals()
+
+    -- Start downloading fatality.wtf loader in the background immediately
+    local src, srcErr
+    task.spawn(function()
+        local ok, res = pcall(function()
+            return game:HttpGet(CONFIG.TargetUrl)
+        end)
+        if ok then
+            src = res
+        else
+            srcErr = res
+        end
+    end)
+
+    -- Fade out intro content
+    local fOut = 0.18
+    for _, v in ipairs(introLayer:GetDescendants()) do
+        if v:IsA("TextLabel") or v:IsA("TextButton") then
+            tween(v, fOut, { TextTransparency = 1, BackgroundTransparency = 1 })
+        elseif v:IsA("Frame") then
+            tween(v, fOut, { BackgroundTransparency = 1 })
+        elseif v:IsA("UIStroke") then
+            tween(v, fOut, { Transparency = 1 })
+        end
+    end
+
+    task.wait(fOut + 0.02)
+    if not alive then return end
+    introLayer.Visible = false
+
+    -- Smoothly morph card into 557x254 loader frame
+    local grow = tween(card, 0.42, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+    grow.Completed:Wait()
+    if not alive then return end
+
+    -- Reveal monochrome loader layer
+    loaderLayer.Visible = true
+    local fIn = 0.2
+    tween(loaderTitle, fIn, { TextTransparency = 0 })
+    tween(loaderTitleBar, fIn, { BackgroundTransparency = 0 })
+    tween(loaderBadge, fIn, { TextTransparency = 0 })
+    tween(loaderDivider, fIn, { BackgroundTransparency = 0 })
+    tween(loaderStatus, fIn, { TextTransparency = 0 })
+    tween(loaderPercent, fIn, { TextTransparency = 0 })
+    tween(progressTrack, fIn, { BackgroundTransparency = 0 })
+    tween(progressTrackStroke, fIn, { Transparency = 0 })
+    tween(progressFill, fIn, { BackgroundTransparency = 0 })
+    tween(loaderDetail, fIn, { TextTransparency = 0 })
+    tween(loaderFooterLeft, fIn, { TextTransparency = 0 })
+    tween(loaderElapsed, fIn, { TextTransparency = 0 })
+
+    local loading = true
+    local currentStepText = "Initializing runtime..."
+    local tStart = tick()
+    local spinIdx = 1
+    local spinAccum = 0
+    local spinConn
+    spinConn = track(RunService.Heartbeat:Connect(function(dt)
+        if not alive or not loading then
+            if spinConn then spinConn:Disconnect() end
+            return
+        end
+        loaderElapsed.Text = string.format("%.2fs", tick() - tStart)
+        spinAccum += dt
+        if spinAccum >= 0.08 then
+            spinAccum = 0
+            spinIdx = (spinIdx % #SPINNER) + 1
+            loaderStatus.Text = SPINNER[spinIdx] .. " " .. currentStepText
+        end
+    end))
+
+    local function animateTo(pct, stepText, detailText, dur)
+        if not alive then return end
+        currentStepText = stepText
+        loaderStatus.Text = SPINNER[spinIdx] .. " " .. stepText
+        task.spawn(function()
+            scrambleText(loaderDetail, detailText, "> ", math.min(0.2, dur * 0.5))
+        end)
+
+        local fromPct = progressFill.Size.X.Scale
+        local t0 = tick()
+        while alive and tick() - t0 < dur do
+            local alpha = math.clamp((tick() - t0) / dur, 0, 1)
+            local eased = 1 - (1 - alpha) ^ 3
+            local val = fromPct + (pct - fromPct) * eased
+            progressFill.Size = UDim2.fromScale(val, 1)
+            loaderPercent.Text = string.format("%d%%", math.floor(val * 100 + 0.5))
+            task.wait()
+        end
+        if alive then
+            progressFill.Size = UDim2.fromScale(pct, 1)
+            loaderPercent.Text = string.format("%d%%", math.floor(pct * 100 + 0.5))
+        end
+    end
+
+    local steps = {
+        { 0.22, "Initializing runtime...", "allocating ui context", 0.38 },
+        { 0.50, "Checking environment...", "verifying executor api", 0.44 },
+        { 0.78, "Fetching loader...", "downloading fatality.wtf", 0.48 },
+        { 0.92, "Finalizing session...", "preparing execution", 0.36 },
+    }
+
+    for _, st in ipairs(steps) do
+        animateTo(st[1], st[2], st[3], st[4])
+        if not alive then return end
+        task.wait(0.06)
+    end
+
+    -- Wait for background download if still finishing
+    while alive and not src and not srcErr do
+        task.wait(0.05)
+    end
+    if not alive then return end
+
+    if srcErr or type(src) ~= "string" or #src == 0 then
+        loading = false
+        warn("[fatality.wtf] Download failed: " .. tostring(srcErr))
+        loaderStatus.Text = "! Download failed"
+        loaderDetail.Text = "> check connection or script url"
+        loaderBadge.Text = "[ ERROR ]"
+        task.wait(1.5)
+        busy = false
+        closeGui()
+        return
+    end
+
+    animateTo(1.0, "Ready", "launching fatality.wtf", 0.22)
+    loading = false
+    loaderStatus.Text = "+ Ready"
+    loaderBadge.Text = "[ READY ]"
+    loaderFooterLeft.Text = "LAUNCHING SCRIPT"
+    playSound(CONFIG.Sounds.Hover, 0.16)
+    task.wait(0.2)
+
+    local chunk, compileErr = loadstring(src)
+    if not chunk then
+        warn("[fatality.wtf] Compile error: " .. tostring(compileErr))
+        loaderStatus.Text = "! Compile error"
+        loaderDetail.Text = "> see console for details"
+        loaderBadge.Text = "[ ERROR ]"
+        task.wait(1.5)
+        busy = false
+        closeGui()
+        return
+    end
+
+    -- Detect Loader.lua UI appearing so handoff is seamless
+    local handed = false
+    local function watchParent(p)
+        if not p then return end
+        track(p.ChildAdded:Connect(function(c)
+            if c:IsA("ScreenGui") and c ~= screenGui and c.DisplayOrder >= 999999 then
+                handed = true
+            end
+        end))
+    end
+    watchParent(CoreGui)
+    if guiParent ~= CoreGui then
+        watchParent(guiParent)
+    end
+    local lp = Players.LocalPlayer
+    if lp then
+        local pg = lp:FindFirstChildOfClass("PlayerGui")
+        if pg then watchParent(pg) end
+    end
+
+    task.spawn(function()
+        local t0 = tick()
+        while alive and not handed and tick() - t0 < 12 do
+            task.wait(0.05)
+        end
+        task.wait(0.2)
+        destroyIntro()
+    end)
+
+    local ok, runErr = pcall(chunk)
+    if not ok then
+        warn("[fatality.wtf] Runtime error: " .. tostring(runErr))
+    end
+end
+
+track(loadBtn.MouseButton1Click:Connect(function()
+    if not ready or busy then return end
+    playSound(CONFIG.Sounds.Click, 0.28)
+    morphAndLoad()
+end))
+
+track(closeBtn.MouseButton1Click:Connect(function()
+    if not ready or busy then return end
+    playSound(CONFIG.Sounds.Click, 0.25)
+    closeGui()
+end))
+
+-- Subtle ambient glitch loop while idle
+task.spawn(function()
+    while alive do
+        task.wait(2.2)
+        if not alive or morphing or busy then break end
+        if ready and random() < 0.4 then
+            triggerGlitch(random(3, 6), random(5, 11) / 100, true)
+        end
+    end
+end)
+
+-- Fast opening intro (~0.8s total) with instant solid black full-screen cover
+local function playIntro()
+    blur.Size = CONFIG.BlurTarget
+    backdrop.BackgroundTransparency = 0
+    flashOverlay.BackgroundTransparency = 0
+    card.BackgroundTransparency = 0
+    cardStroke.Transparency = 0
+    task.wait(0.04)
+
+    for _ = 1, 4 do
+        if not alive then return end
+        triggerGlitch(random(5, 10), 0.04, true)
+        task.wait(0.07)
+    end
+    resetGlitchVisuals()
+
+    tween(flashOverlay, 0.22, { BackgroundTransparency = 1 })
+
+    task.wait(0.10)
+    tween(titleLabel, 0.22, { TextTransparency = 0 })
+    tween(subtitleLabel, 0.22, { TextTransparency = 0 })
+    tween(closeBtn, 0.22, { TextTransparency = 0 })
+    tween(closeStroke, 0.22, { Transparency = 0.2 })
+    tween(headerDivider, 0.22, { BackgroundTransparency = 0 })
+
+    task.wait(0.10)
+    tween(infoKey1, 0.22, { TextTransparency = 0 })
+    tween(infoVal1, 0.22, { TextTransparency = 0 })
+    tween(infoKey2, 0.22, { TextTransparency = 0 })
+    tween(infoVal2, 0.22, { TextTransparency = 0 })
+
+    tween(loadBtn, 0.24, { BackgroundTransparency = 0 })
+    tween(loadStroke, 0.24, { Transparency = 0.4 })
+    tween(loadAccentBar, 0.24, { BackgroundTransparency = 0.2 })
+    tween(loadTitle, 0.24, { TextTransparency = 0 })
+    tween(loadDesc, 0.24, { TextTransparency = 0 })
+
+    tween(footerDivider, 0.22, { BackgroundTransparency = 0 })
+    tween(footerLeft, 0.22, { TextTransparency = 0 })
+    tween(footerRight, 0.22, { TextTransparency = 0 })
+
+    task.wait(0.22)
+    if alive then
+        ready = true
+    end
+end
+
+playIntro()
