@@ -56,15 +56,25 @@ local explicitMode = env.FatalityWtf_Mode or gFallback.FatalityWtf_Mode
 local explicitGameName = env.FatalityWtf_GameName or gFallback.FatalityWtf_GameName
 local cb = env.FatalityWtf_OnLoadCallback or gFallback.FatalityWtf_OnLoadCallback
 local onLoadCallback = (type(cb) == "function") and cb or nil
+local waitForCompletion = (env.FatalityWtf_WaitForCompletion == true) or (gFallback.FatalityWtf_WaitForCompletion == true)
+local skipFetch = (env.FatalityWtf_SkipFetch == true) or (gFallback.FatalityWtf_SkipFetch == true)
 env.FatalityWtf_Mode = nil
 env.FatalityWtf_GameName = nil
 env.FatalityWtf_LoadUrl = nil
 env.FatalityWtf_OnLoadCallback = nil
+env.FatalityWtf_WaitForCompletion = nil
+env.FatalityWtf_SkipFetch = nil
+env.FatalityWtf_IntroAborted = nil
+env.FatalityWtf_IntroResult = nil
 if gFallback ~= env then
     gFallback.FatalityWtf_Mode = nil
     gFallback.FatalityWtf_GameName = nil
     gFallback.FatalityWtf_LoadUrl = nil
     gFallback.FatalityWtf_OnLoadCallback = nil
+    gFallback.FatalityWtf_WaitForCompletion = nil
+    gFallback.FatalityWtf_SkipFetch = nil
+    gFallback.FatalityWtf_IntroAborted = nil
+    gFallback.FatalityWtf_IntroResult = nil
 end
 
 local function detectMode(urlStr)
@@ -240,6 +250,8 @@ local alive = true
 local ready = false
 local busy = false
 local morphing = false
+local waitDone = false
+local waitOutcome = "closed"
 local glitchToken = 0
 local connections = {}
 
@@ -788,10 +800,23 @@ local function triggerGlitch(intensity, duration, withSound)
 end
 
 local function destroyIntro()
-    if not alive then return end
+    if not alive then
+        waitDone = true
+        return
+    end
     alive = false
     ready = false
     morphing = true
+    if waitForCompletion then
+        local aborted = (waitOutcome ~= "loaded")
+        env.FatalityWtf_IntroAborted = aborted
+        env.FatalityWtf_IntroResult = waitOutcome
+        if gFallback ~= env then
+            gFallback.FatalityWtf_IntroAborted = aborted
+            gFallback.FatalityWtf_IntroResult = waitOutcome
+        end
+    end
+    waitDone = true
 
     for _, conn in ipairs(connections) do
         pcall(function() conn:Disconnect() end)
@@ -916,10 +941,10 @@ local function morphAndLoad()
     morphing = true
     resetGlitchVisuals()
 
-    -- Start downloading target script in background only if no inline callback was supplied
+    -- Start downloading target script in background only if no inline callback and not skipFetch
     local src, srcErr
     local shouldRun = (INTRO_MODE ~= "game") or IS_TARGET_SUPPORTED
-    if shouldRun and not onLoadCallback then
+    if shouldRun and not onLoadCallback and not skipFetch then
         task.spawn(function()
             local fetchUrl = CONFIG.TargetUrl
             if string.find(fetchUrl, "raw.githubusercontent.com", 1, true) and not string.find(fetchUrl, "?", 1, true) then
@@ -1036,6 +1061,7 @@ local function morphAndLoad()
 
     if not shouldRun then
         loading = false
+        waitOutcome = "unsupported"
         loaderStatus.Text = "! Game Not Supported"
         loaderDetail.Text = EXPECTED_GAME_SPEC
             and ("> requires " .. EXPECTED_GAME_SPEC.Name)
@@ -1049,7 +1075,7 @@ local function morphAndLoad()
     end
 
     local chunk = onLoadCallback
-    if not chunk then
+    if not chunk and not skipFetch then
         -- Wait for background download if still finishing
         while alive and not src and not srcErr do
             task.wait(0.03)
@@ -1092,46 +1118,55 @@ local function morphAndLoad()
 
     -- Drop DisplayOrder immediately so spawned UI renders ON TOP,
     -- run chunk asynchronously, and cap teardown at 0.55s max (no 100% hang).
+    waitOutcome = "loaded"
     screenGui.DisplayOrder = 0
 
-    local handed = false
-    local function watchParent(p)
-        if not p then return end
-        track(p.ChildAdded:Connect(function(c)
-            if c:IsA("ScreenGui") and c ~= screenGui then
-                handed = true
-            end
-        end))
-    end
-    watchParent(CoreGui)
-    if guiParent ~= CoreGui then
-        watchParent(guiParent)
-    end
-    local lp = Players.LocalPlayer
-    if lp then
-        local pg = lp:FindFirstChildOfClass("PlayerGui")
-        if pg then watchParent(pg) end
-    end
+    if type(chunk) == "function" then
+        local handed = false
+        local function watchParent(p)
+            if not p then return end
+            track(p.ChildAdded:Connect(function(c)
+                if c:IsA("ScreenGui") and c ~= screenGui then
+                    handed = true
+                end
+            end))
+        end
+        watchParent(CoreGui)
+        if guiParent ~= CoreGui then
+            watchParent(guiParent)
+        end
+        local lp = Players.LocalPlayer
+        if lp then
+            local pg = lp:FindFirstChildOfClass("PlayerGui")
+            if pg then watchParent(pg) end
+        end
 
-    if not onLoadCallback then
-        env.FatalityWtf_BypassIntroOnce = true
-        task.delay(2.0, function()
-            if env.FatalityWtf_BypassIntroOnce then
-                env.FatalityWtf_BypassIntroOnce = nil
+        if not onLoadCallback then
+            env.FatalityWtf_BypassIntroOnce = true
+            task.delay(2.0, function()
+                if env.FatalityWtf_BypassIntroOnce then
+                    env.FatalityWtf_BypassIntroOnce = nil
+                end
+            end)
+        end
+
+        task.spawn(function()
+            local ok, runErr = pcall(chunk)
+            if not ok then
+                warn("[fatality.wtf] Runtime error: " .. tostring(runErr))
             end
         end)
-    end
 
-    task.spawn(function()
-        local ok, runErr = pcall(chunk)
-        if not ok then
-            warn("[fatality.wtf] Runtime error: " .. tostring(runErr))
+        local tWait = tick()
+        while alive and not handed and tick() - tWait < 0.55 do
+            task.wait(0.03)
         end
-    end)
-
-    local tWait = tick()
-    while alive and not handed and tick() - tWait < 0.55 do
-        task.wait(0.03)
+    else
+        env.FatalityWtf_BypassIntroOnce = true
+        if gFallback ~= env then
+            gFallback.FatalityWtf_BypassIntroOnce = true
+        end
+        task.wait(0.12)
     end
 
     if alive then
@@ -1140,17 +1175,22 @@ local function morphAndLoad()
     end
 end
 
-track(loadBtn.MouseButton1Click:Connect(function()
+local function onLoadActivated()
     if not ready or busy then return end
     playSound(CONFIG.Sounds.Click, 0.28)
     morphAndLoad()
-end))
+end
 
-track(closeBtn.MouseButton1Click:Connect(function()
+local function onCloseActivated()
     if not ready or busy then return end
     playSound(CONFIG.Sounds.Click, 0.25)
     closeGui()
-end))
+end
+
+track(loadBtn.MouseButton1Click:Connect(onLoadActivated))
+track(loadBtn.Activated:Connect(onLoadActivated))
+track(closeBtn.MouseButton1Click:Connect(onCloseActivated))
+track(closeBtn.Activated:Connect(onCloseActivated))
 
 -- Subtle ambient glitch loop while idle
 task.spawn(function()
@@ -1206,10 +1246,15 @@ local function playIntro()
     tween(footerLeft, 0.20, { TextTransparency = 0 })
     tween(footerRight, 0.20, { TextTransparency = 0 })
 
-    task.wait(0.22)
     if alive then
         ready = true
     end
+    task.wait(0.22)
 end
 
 playIntro()
+if waitForCompletion then
+    while not waitDone do
+        task.wait(0.03)
+    end
+end
