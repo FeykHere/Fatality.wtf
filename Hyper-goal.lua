@@ -9619,6 +9619,7 @@ local HG = {
     LastRematchAt = 0,
     LastVoteAt = 0,
     LastClaimAt = 0,
+    LastAfkAt = 0,
     LastPackAt = 0,
     LastEmoteAt = 0,
     LastPracticeAt = 0,
@@ -9626,7 +9627,12 @@ local HG = {
     LastKickFireAt = 0,
     LastDiveFireAt = 0,
     LastAbilityFireAt = 0,
+    GlovesActiveTill = 0,
+    WasSpeedEnabled = false,
+    GameOnRegistered = false,
+    LastHookCheckAt = 0,
     OrigHooks = {},
+    WrappedHooks = {},
     OrigOwn = nil,
     OrigEquip = nil,
     OrigAttrs = nil,
@@ -9776,7 +9782,19 @@ do
         return ok and p or nil
     end
 
-    -- Select best opponent side and unguarded goal corner
+    local function getFigureInfo(uid)
+        local m = getFigureModel(uid)
+        if not m then
+            return nil, nil
+        end
+        local hrp = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+        if not hrp then
+            return nil, nil
+        end
+        return hrp.Position, hrp.AssemblyLinearVelocity
+    end
+
+    -- Select best opponent side and unguarded goal spot (with 3x3 grid, velocity lead, wall dodge, chaos tiny, multi-angle curve & bounce pitch)
     local function computeSmartAim(fromPos, forceSmart)
         local M = HG.Modules
         local Game = M.Game
@@ -9796,8 +9814,11 @@ do
 
         local bigScale = 1
         pcall(function() bigScale = Game.big() end)
+        local chaosName = Game.chaos and Game.chaos() or nil
+        local isTinyGoal = (chaosName == "tiny")
         local ballR = (M.Config.BALL.r or 2.05) * bigScale
         local margin = ballR + (M.Config.BALL.margin or 0.5)
+        local nowClk = os.clock()
 
         local candidates = {}
         if wantSmartSide then
@@ -9816,31 +9837,38 @@ do
             end
         end
 
+        local allPitchDefenders = {}
         for _, side in ipairs(candidates) do
             local maxX = math.max(0.5, side.w * 0.5 - margin)
             local minY = math.max(0.5, margin - 0.3)
             local maxY = math.max(minY + 0.5, side.h - margin)
-            local wallActive = HG.ActiveWalls[side.i] and (os.clock() < HG.ActiveWalls[side.i])
+            if isTinyGoal then
+                maxX = math.max(0.5, maxX * 0.42)
+                maxY = math.min(maxY, 5.0)
+            end
+            local wallActive = HG.ActiveWalls[side.i] and (nowClk < HG.ActiveWalls[side.i])
 
             local defenders = {}
             if info and info.sides and info.sides[side.i] and info.sides[side.i].who then
                 for _, entry in ipairs(info.sides[side.i].who) do
-                    local pos = getFigurePos(entry[1])
+                    local pos, vel = getFigureInfo(entry[1])
                     if pos then
-                        local rel = pos - side.c
-                        table.insert(defenders, {
-                            pos = pos,
-                            x = rel:Dot(side.r),
-                            z = rel:Dot(side.n),
-                            y = pos.Y - side.c.Y,
-                            distToGoal = (pos - side.c).Magnitude,
-                        })
+                        local predPos = vel and (pos + Vector3.new(vel.X, 0, vel.Z) * 0.22) or pos
+                        local ea = HG.EnemyAbilities[entry[1]]
+                        local abId = (ea and nowClk < ea.till) and ea.id or nil
+                        local reachPen = (abId == "giant" and 3.6) or (abId == "gloves" and 2.8) or 0
+                        local defObj = {
+                            pos = predPos,
+                            rawPos = pos,
+                            reachPen = reachPen,
+                        }
+                        table.insert(defenders, defObj)
+                        table.insert(allPitchDefenders, defObj)
                     end
                 end
             end
 
-            -- Evaluate sample spots across the goal mouth to pick the least guarded spot
-            local testX, testY
+            local testX, testY = 0, (minY + maxY) * 0.5
             if dirMode == "Top Left" then
                 testX, testY = -maxX, maxY - 0.25
             elseif dirMode == "Top Right" then
@@ -9851,13 +9879,12 @@ do
                 testX, testY = maxX, minY + 0.35
             elseif dirMode == "Center" then
                 testX, testY = 0, (minY + maxY) * 0.5
-            else
-                -- Smart / Auto Corner: sample corners and choose farthest from all defenders
+            elseif dirMode == "Auto Corner (Farthest)" then
                 local corners = {
-                    { -maxX, maxY - 0.25 },
-                    {  maxX, maxY - 0.25 },
-                    { -maxX, minY + 0.40 },
-                    {  maxX, minY + 0.40 },
+                    { -maxX, maxY - 0.22 },
+                    {  maxX, maxY - 0.22 },
+                    { -maxX, minY + 0.35 },
+                    {  maxX, minY + 0.35 },
                 }
                 local bestCornerScore = -1e9
                 for _, c in ipairs(corners) do
@@ -9865,19 +9892,45 @@ do
                     local worldPt = side.c + side.r * cx + Vector3.new(0, cy, 0)
                     local minDefDist = 120
                     for _, d in ipairs(defenders) do
-                        local dd = (d.pos - worldPt).Magnitude
-                        if dd < minDefDist then
-                            minDefDist = dd
-                        end
+                        local dd = (d.pos - worldPt).Magnitude - d.reachPen
+                        if dd < minDefDist then minDefDist = dd end
                     end
-                    -- Slight preference for top corners unless defender jumped
-                    local cornerScore = minDefDist + (cy > (minY + maxY) * 0.5 and 1.2 or 0)
-                    if wallActive and math.abs(cx) < 5.5 and cy < 8.5 then
-                        cornerScore = cornerScore - 18
+                    local cornerScore = minDefDist + (cy > (minY + maxY) * 0.5 and 1.4 or 0)
+                    if wallActive and math.abs(cx) < 5.8 and cy < 8.8 then
+                        cornerScore = cornerScore - 22
                     end
                     if cornerScore > bestCornerScore then
                         bestCornerScore = cornerScore
                         testX, testY = cx, cy
+                    end
+                end
+            else
+                -- Smart (Least Guarded): full 3x3 grid + corner precision
+                local xFracs = { -0.98, -0.52, 0, 0.52, 0.98 }
+                local yBot = math.min(maxY, minY + 0.35)
+                local yMid = (minY + maxY) * 0.52
+                local yTop = math.max(minY, maxY - 0.22)
+                local yRows = { yTop, yMid, yBot }
+                local bestSpotScore = -1e9
+                for _, yf in ipairs(yRows) do
+                    for _, xf in ipairs(xFracs) do
+                        local cx = maxX * xf
+                        local cy = yf
+                        local worldPt = side.c + side.r * cx + Vector3.new(0, cy, 0)
+                        local minDefDist = 120
+                        for _, d in ipairs(defenders) do
+                            local dd = (d.pos - worldPt).Magnitude - d.reachPen
+                            if dd < minDefDist then minDefDist = dd end
+                        end
+                        local shelfBonus = (cy == yTop and 1.8 or 0) + (math.abs(xf) > 0.8 and 1.1 or 0)
+                        local spotScore = minDefDist + shelfBonus
+                        if wallActive and math.abs(cx) < 5.8 and cy < 8.8 then
+                            spotScore = spotScore - 24
+                        end
+                        if spotScore > bestSpotScore then
+                            bestSpotScore = spotScore
+                            testX, testY = cx, cy
+                        end
                     end
                 end
             end
@@ -9900,12 +9953,10 @@ do
             local worldPt = side.c + side.r * testX + Vector3.new(0, testY, 0)
             local minDef = 120
             for _, d in ipairs(defenders) do
-                local dd = (d.pos - worldPt).Magnitude
-                if dd < minDef then
-                    minDef = dd
-                end
+                local dd = (d.pos - worldPt).Magnitude - d.reachPen
+                if dd < minDef then minDef = dd end
             end
-            local sideScore = minDef - (wallActive and 6 or 0) - ((fromPos and (worldPt - fromPos).Magnitude or 60) * 0.04)
+            local sideScore = minDef - (wallActive and 6 or 0) - ((fromPos and (worldPt - fromPos).Magnitude or 60) * 0.035)
             if sideScore > bestOpenScore then
                 bestOpenScore = sideScore
                 bestSide = side
@@ -9922,51 +9973,59 @@ do
         local p0 = fromPos or (Game.body and Game.body.root and Game.body.root.Position) or bestSide.c
         local toGoal = targetWorld - p0
         local flatToGoal = Vector3.new(toGoal.X, 0, toGoal.Z)
-        local baseDir = (flatToGoal.Magnitude > 0.1) and flatToGoal.Unit or (-bestSide.n)
+        local flatDist = flatToGoal.Magnitude
+        local baseDir = (flatDist > 0.1) and flatToGoal.Unit or (-bestSide.n)
         local finalLook = baseDir
 
-        -- Auto Curve + Curve Strength (100% - 500%) with defender clearance check
+        -- Auto Curve + Curve Strength (100% - 500%) with multi-point defender clearance check
         if ConfigState.HGAutoCurve then
             local strengthPct = math.clamp(tonumber(ConfigState.HGCurveStrength) or 180, 100, 500)
             local deg = math.clamp(24 + (strengthPct - 100) / 400 * 54, 15, 78)
-            local rad = math.rad(deg)
             local defaultSign = (bestAimX >= 0) and -1 or 1
-            local chosenSign = defaultSign
-            if not ConfigState.HGFakeShot and info and info.sides and info.sides[bestSide.i] and info.sides[bestSide.i].who then
-                local midBase = p0:Lerp(targetWorld, 0.45)
+            local chosenRad = defaultSign * math.rad(deg)
+            if not ConfigState.HGFakeShot and #allPitchDefenders > 0 then
+                local candidateAngles = {
+                    defaultSign * deg,
+                    -defaultSign * deg,
+                    defaultSign * math.min(deg, 46),
+                    -defaultSign * math.min(deg, 46),
+                }
                 local bestClr = -1e9
-                for _, sTest in ipairs({ defaultSign, -defaultSign }) do
-                    local lookTest = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), sTest * rad) * baseDir).Unit
-                    local arcProbe = midBase + lookTest * 8
+                for _, candDeg in ipairs(candidateAngles) do
+                    local radTest = math.rad(candDeg)
+                    local lookTest = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), radTest) * baseDir).Unit
+                    local probe1 = p0 + lookTest * math.min(18, flatDist * 0.36)
+                    local probe2 = p0:Lerp(targetWorld, 0.56) + lookTest * 8
                     local minD = 120
-                    for _, entry in ipairs(info.sides[bestSide.i].who) do
-                        local dPos = getFigurePos(entry[1])
-                        if dPos then
-                            local dd = (dPos - arcProbe).Magnitude
-                            if dd < minD then minD = dd end
-                        end
+                    for _, d in ipairs(allPitchDefenders) do
+                        local d1 = (d.pos - probe1).Magnitude - d.reachPen
+                        local d2 = (d.pos - probe2).Magnitude - d.reachPen
+                        local dm = math.min(d1, d2)
+                        if dm < minD then minD = dm end
                     end
                     if minD > bestClr then
                         bestClr = minD
-                        chosenSign = sTest
+                        chosenRad = radTest
                     end
                 end
             elseif ConfigState.HGFakeShot then
-                chosenSign = (bestAimX >= 0) and 1 or -1
+                chosenRad = ((bestAimX >= 0) and 1 or -1) * math.rad(deg)
             end
-            finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), chosenSign * rad) * baseDir).Unit
+            finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), chosenRad) * baseDir).Unit
         elseif ConfigState.HGFakeShot then
-            -- Fake Shot: angle look sharply away from aimed corner
             local sign = (bestAimX >= 0) and -1 or 1
             finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), sign * math.rad(68)) * baseDir).Unit
         end
 
-        -- Shot Style pitch control (Clean Laser vs Ground Skip Bounce)
+        -- Shot Style pitch control (Clean Laser vs adaptive Ground Skip Bounce)
         local shotStyle = ConfigState.HGShotStyle or "Default"
         if shotStyle == "Clean Laser (No Bounce)" then
-            finalLook = Vector3.new(finalLook.X, math.max(0.06, finalLook.Y), finalLook.Z).Unit
+            finalLook = Vector3.new(finalLook.X, math.max(0.08, finalLook.Y), finalLook.Z).Unit
         elseif shotStyle == "Ground Skip Bounce" then
-            finalLook = Vector3.new(finalLook.X, -0.34, finalLook.Z).Unit
+            local groundY = (A.mid and A.mid.Y or 0) + (M.Chaos and M.Chaos.more and M.Chaos.more(bigScale) or 0) + ballR
+            local heightAboveGround = math.max(0.6, p0.Y - groundY)
+            local reqPitchY = -math.clamp(heightAboveGround / math.max(5.0, flatDist * 0.42), 0.16, 0.56)
+            finalLook = Vector3.new(finalLook.X, reqPitchY, finalLook.Z).Unit
         end
 
         return {
@@ -9977,6 +10036,29 @@ do
             look = finalLook,
             worldPt = targetWorld,
         }
+    end
+
+    local function applyAimToGameState(fromPos, forceSmart)
+        local M = HG.Modules
+        local Game = M.Game
+        local S = Game and Game.S
+        if not (S and (ConfigState.HGSilentAim or ConfigState.HGAutoPlay or ConfigState.HGAutoCurve or ConfigState.HGFakeShot or (ConfigState.HGShotStyle and ConfigState.HGShotStyle ~= "Default") or ConfigState.HGWallDodge)) then
+            return nil
+        end
+        local aim = computeSmartAim(fromPos, forceSmart)
+        if not aim then
+            return nil
+        end
+        if ConfigState.HGSilentAim or ConfigState.HGAutoPlay then
+            S.target = aim.target
+            S.aimX = aim.x
+            S.aimY = aim.y
+        elseif ConfigState.HGWallDodge then
+            S.aimX = aim.x
+            S.aimY = aim.y
+        end
+        S.look = aim.look
+        return aim
     end
 
     local function getEquippedAbilityId()
@@ -10032,11 +10114,14 @@ do
             return false
         end
         HG.LastAbilityFireAt = os.clock()
+        if ab == "gloves" then
+            HG.GlovesActiveTill = math.max(HG.GlovesActiveTill or 0, os.clock() + 3.0)
+        end
         pcall(M.Game.pressAbility)
         return true
     end
 
-    -- Hooks installation (backend.kick, placeAt, Fx, Emotes.stop)
+    -- Hooks installation (pressKick, doKickUpval, backend.kick, placeAt, View, Fx, GoalArches, Emotes.stop, Game.on)
     local function installGameHooks()
         local M = HG.Modules
         local Game = M.Game
@@ -10044,31 +10129,73 @@ do
             return
         end
 
-        if Game.pressKick and not HG.OrigHooks.pressKick then
-            HG.OrigHooks.pressKick = Game.pressKick
-            Game.pressKick = function(...)
-                if not HG.Unloaded and Game.S and (ConfigState.HGSilentAim or ConfigState.HGAutoPlay or ConfigState.HGAutoCurve or ConfigState.HGFakeShot or (ConfigState.HGShotStyle and ConfigState.HGShotStyle ~= "Default") or ConfigState.HGWallDodge) then
+        if Game.pressKick and Game.pressKick ~= HG.WrappedHooks.pressKick then
+            HG.OrigHooks.pressKick = HG.OrigHooks.pressKick or Game.pressKick
+            local origPressKick = Game.pressKick
+            local wrapped = function(...)
+                if not HG.Unloaded and Game.S then
                     local root = Game.body and Game.body.root
                     local fromPos = root and (root.Position + Vector3.new(0, 0.4, 0)) or nil
-                    local aim = computeSmartAim(fromPos, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
-                    if aim then
-                        if ConfigState.HGSilentAim or ConfigState.HGAutoPlay then
-                            Game.S.target = aim.target
-                            Game.S.aimX = aim.x
-                            Game.S.aimY = aim.y
-                        elseif ConfigState.HGWallDodge then
-                            Game.S.aimX = aim.x
-                            Game.S.aimY = aim.y
+                    applyAimToGameState(fromPos, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
+                end
+                return origPressKick(...)
+            end
+            HG.WrappedHooks.pressKick = wrapped
+            Game.pressKick = wrapped
+        end
+        if not HG.OrigHooks.doKickUpval and HG.OrigHooks.pressKick and M.Config and M.Config.BALL then
+            pcall(function()
+                local getupv = (type(debug) == "table" and debug.getupvalue) or getupvalue
+                local setupv = (type(debug) == "table" and debug.setupvalue) or setupvalue
+                if type(getupv) ~= "function" or type(setupv) ~= "function" then
+                    return
+                end
+                local function findUpvalFn(fn, targetTbl)
+                    for i = 1, 32 do
+                        local name, val = getupv(fn, i)
+                        if name == nil then break end
+                        if val == targetTbl then
+                            return true
                         end
-                        Game.S.look = aim.look
+                    end
+                    return false
+                end
+                for i = 1, 24 do
+                    local name, fnStep = getupv(HG.OrigHooks.pressKick, i)
+                    if name == nil then break end
+                    if type(fnStep) == "function" then
+                        for j = 1, 24 do
+                            local sName, fnDoKick = getupv(fnStep, j)
+                            if sName == nil then break end
+                            if type(fnDoKick) == "function" and fnDoKick ~= HG.OrigHooks.pressKick and findUpvalFn(fnDoKick, M.Config.BALL) then
+                                HG.OrigHooks.doKickUpval = {
+                                    targetFn = fnStep,
+                                    idx = j,
+                                    orig = fnDoKick,
+                                }
+                                setupv(fnStep, j, function(q, tauArg, p0Arg, ...)
+                                    if not HG.Unloaded then
+                                        if Game.S then
+                                            local usePos = typeof(p0Arg) == "Vector3" and p0Arg or (Game.body and Game.body.root and (Game.body.root.Position + Vector3.new(0, 0.4, 0))) or nil
+                                            applyAimToGameState(usePos, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
+                                        end
+                                        if (ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay) and type(q) == "string" then
+                                            q = "perfect"
+                                        end
+                                    end
+                                    return fnDoKick(q, tauArg, p0Arg, ...)
+                                end)
+                                return
+                            end
+                        end
                     end
                 end
-                return HG.OrigHooks.pressKick(...)
-            end
+            end)
         end
-        if Game.backend and not HG.OrigHooks.kick then
-            HG.OrigHooks.kick = Game.backend.kick
-            Game.backend.kick = function(seq, tau, payload)
+        if Game.backend and Game.backend.kick and Game.backend.kick ~= HG.WrappedHooks.kick then
+            HG.OrigHooks.kick = HG.OrigHooks.kick or Game.backend.kick
+            local origKick = Game.backend.kick
+            local wrapped = function(seq, tau, payload)
                 if type(payload) == "table" and not HG.Unloaded then
                     if ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay then
                         payload.q = "perfect"
@@ -10093,16 +10220,19 @@ do
                         end
                     end
                 end
-                return HG.OrigHooks.kick(seq, tau, payload)
+                return origKick(seq, tau, payload)
             end
+            HG.WrappedHooks.kick = wrapped
+            Game.backend.kick = wrapped
         end
 
-        if Game.placeAt and not HG.OrigHooks.placeAt then
-            HG.OrigHooks.placeAt = Game.placeAt
-            Game.placeAt = function(cf)
+        if Game.placeAt and Game.placeAt ~= HG.WrappedHooks.placeAt then
+            HG.OrigHooks.placeAt = HG.OrigHooks.placeAt or Game.placeAt
+            local origPlace = Game.placeAt
+            local wrapped = function(cf)
                 local cam = workspace.CurrentCamera
                 local savedCF = (ConfigState.HGNoPlaceCamReset and cam) and cam.CFrame or nil
-                local res = HG.OrigHooks.placeAt(cf)
+                local res = origPlace(cf)
                 if savedCF and cam then
                     task.defer(function()
                         if cam and not HG.Unloaded and ConfigState.HGNoPlaceCamReset then
@@ -10112,110 +10242,140 @@ do
                 end
                 return res
             end
+            HG.WrappedHooks.placeAt = wrapped
+            Game.placeAt = wrapped
         end
 
-        if M.View and Game.myBall and not HG.OrigHooks.myBall then
+        if Game.myBall and Game.myBall ~= HG.WrappedHooks.myBall then
             HG.OrigHooks.myBall = Game.myBall
-            Game.myBall = function(...)
+            local origMyBall = Game.myBall
+            local wrapped = function(...)
                 if not HG.Unloaded and ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideBall then
                     return ConfigState.HGOverrideBall
                 end
-                return HG.OrigHooks.myBall(...)
+                return origMyBall(...)
             end
+            HG.WrappedHooks.myBall = wrapped
+            Game.myBall = wrapped
         end
 
         if M.Fx then
-            if M.Fx.shake and not HG.OrigHooks.fxShake then
-                HG.OrigHooks.fxShake = M.Fx.shake
-                M.Fx.shake = function(...)
+            if M.Fx.shake and M.Fx.shake ~= HG.WrappedHooks.fxShake then
+                HG.OrigHooks.fxShake = HG.OrigHooks.fxShake or M.Fx.shake
+                local origShake = M.Fx.shake
+                local wrapped = function(...)
                     if not HG.Unloaded and ConfigState.HGNoShake then
                         return
                     end
-                    return HG.OrigHooks.fxShake(...)
+                    return origShake(...)
                 end
+                HG.WrappedHooks.fxShake = wrapped
+                M.Fx.shake = wrapped
             end
-            if M.Fx.punch and not HG.OrigHooks.fxPunch then
-                HG.OrigHooks.fxPunch = M.Fx.punch
-                M.Fx.punch = function(...)
+            if M.Fx.punch and M.Fx.punch ~= HG.WrappedHooks.fxPunch then
+                HG.OrigHooks.fxPunch = HG.OrigHooks.fxPunch or M.Fx.punch
+                local origPunch = M.Fx.punch
+                local wrapped = function(...)
                     if not HG.Unloaded and (ConfigState.HGNoShake or ConfigState.CustomCamFOV) then
                         return
                     end
-                    return HG.OrigHooks.fxPunch(...)
+                    return origPunch(...)
                 end
+                HG.WrappedHooks.fxPunch = wrapped
+                M.Fx.punch = wrapped
             end
-            if M.Fx.goal and not HG.OrigHooks.fxGoal then
-                HG.OrigHooks.fxGoal = M.Fx.goal
-                M.Fx.goal = function(sideObj, fxId, col, a4, isLocal, a6, a7, ...)
+            if M.Fx.goal and M.Fx.goal ~= HG.WrappedHooks.fxGoal then
+                HG.OrigHooks.fxGoal = HG.OrigHooks.fxGoal or M.Fx.goal
+                local origGoal = M.Fx.goal
+                local wrapped = function(sideObj, fxId, col, a4, isLocal, a6, a7, ...)
                     if not HG.Unloaded and ConfigState.HGNoGoalFlash then
                         return
                     end
                     if not HG.Unloaded and ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideEffect and (isLocal or sideObj) then
                         fxId = ConfigState.HGOverrideEffect
                     end
-                    return HG.OrigHooks.fxGoal(sideObj, fxId, col, a4, isLocal, a6, a7, ...)
+                    return origGoal(sideObj, fxId, col, a4, isLocal, a6, a7, ...)
                 end
+                HG.WrappedHooks.fxGoal = wrapped
+                M.Fx.goal = wrapped
             end
-            if M.Fx.knockout and not HG.OrigHooks.fxKnockout then
-                HG.OrigHooks.fxKnockout = M.Fx.knockout
-                M.Fx.knockout = function(...)
+            if M.Fx.knockout and M.Fx.knockout ~= HG.WrappedHooks.fxKnockout then
+                HG.OrigHooks.fxKnockout = HG.OrigHooks.fxKnockout or M.Fx.knockout
+                local origKo = M.Fx.knockout
+                local wrapped = function(...)
                     if not HG.Unloaded and ConfigState.HGNoGoalFlash then
                         return
                     end
-                    return HG.OrigHooks.fxKnockout(...)
+                    return origKo(...)
                 end
+                HG.WrappedHooks.fxKnockout = wrapped
+                M.Fx.knockout = wrapped
             end
         end
 
-        if M.GoalArches and M.GoalArches.mount and not HG.OrigHooks.archMount then
-            HG.OrigHooks.archMount = M.GoalArches.mount
-            M.GoalArches.mount = function(goalObj, archId, ...)
+        if M.GoalArches and M.GoalArches.mount and M.GoalArches.mount ~= HG.WrappedHooks.archMount then
+            HG.OrigHooks.archMount = HG.OrigHooks.archMount or M.GoalArches.mount
+            local origMount = M.GoalArches.mount
+            local wrapped = function(goalObj, archId, ...)
                 if not HG.Unloaded and ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideArch and M.ArenaView and M.ArenaView.goal and Game.S and Game.S.mySide then
                     local okG, myG = pcall(M.ArenaView.goal, Game.S.mySide)
                     if okG and myG == goalObj then
                         archId = ConfigState.HGOverrideArch
                     end
                 end
-                return HG.OrigHooks.archMount(goalObj, archId, ...)
+                return origMount(goalObj, archId, ...)
             end
+            HG.WrappedHooks.archMount = wrapped
+            M.GoalArches.mount = wrapped
         end
-        if M.Emotes and M.Emotes.stop and not HG.OrigHooks.emotesStop then
-            HG.OrigHooks.emotesStop = M.Emotes.stop
-            M.Emotes.stop = function(...)
+        if M.Emotes and M.Emotes.stop and M.Emotes.stop ~= HG.WrappedHooks.emotesStop then
+            HG.OrigHooks.emotesStop = HG.OrigHooks.emotesStop or M.Emotes.stop
+            local origStop = M.Emotes.stop
+            local wrapped = function(...)
                 if not HG.Unloaded and ConfigState.HGEmoteWalk and not HG.AllowEmoteStop then
                     local char = LocalPlayer.Character
                     local hum = char and char:FindFirstChildOfClass("Humanoid")
-                    if hum and not hum.Jump and hum.FloorMaterial ~= Enum.Material.Air and hum.MoveDirection.Magnitude > 0.1 then
+                    if hum and not hum.Jump and (not Game.diving or not Game.diving()) and hum.MoveDirection.Magnitude > 0.05 then
                         return
                     end
                 end
-                return HG.OrigHooks.emotesStop(...)
+                return origStop(...)
             end
+            HG.WrappedHooks.emotesStop = wrapped
+            M.Emotes.stop = wrapped
         end
 
-        -- Listen to Net.E events cleanly for walls & opponent abilities
-        local netFolder = ReplicatedStorage:FindFirstChild("Net")
-        local netE = netFolder and netFolder:FindFirstChild("E")
-        if netE and not HG.OrigHooks.netEConn then
-            HG.OrigHooks.netEConn = netE.OnClientEvent:Connect(function(ev, a, b, c, d)
-                if HG.Unloaded then
-                    return
-                end
-                if ev == "Wall" and type(a) == "number" then
-                    if b then
-                        HG.ActiveWalls[a] = os.clock() + (tonumber(c) or 6)
+        -- Channel-safe native Game.on listeners for Walls, Abilities, Gloves & Goals
+        if not HG.GameOnRegistered and type(Game.on) == "function" then
+            HG.GameOnRegistered = true
+            Game.on("wall", function(sideIdx, on, dur)
+                if HG.Unloaded then return end
+                if type(sideIdx) == "number" then
+                    if on then
+                        HG.ActiveWalls[sideIdx] = os.clock() + (tonumber(dur) or 6)
                     else
-                        HG.ActiveWalls[a] = nil
+                        HG.ActiveWalls[sideIdx] = nil
                     end
-                elseif ev == "Ability" and type(a) == "number" and type(b) == "string" then
-                    if a ~= LocalPlayer.UserId then
-                        HG.EnemyAbilities[a] = {
-                            id = b,
-                            till = os.clock() + math.max(1.5, tonumber(c) or 4),
+                end
+            end)
+            Game.on("ability", function(uid, abId, dur, _, isGloveActive)
+                if HG.Unloaded then return end
+                if type(uid) == "number" and type(abId) == "string" then
+                    if uid == LocalPlayer.UserId then
+                        if abId == "gloves" and isGloveActive then
+                            HG.GlovesActiveTill = os.clock() + (tonumber(dur) or 3)
+                        end
+                    else
+                        HG.EnemyAbilities[uid] = {
+                            id = abId,
+                            till = os.clock() + math.max(1.5, tonumber(dur) or 4),
                         }
                     end
-                elseif ev == "Goal" then
-                    table.clear(HG.ActiveWalls)
                 end
+            end)
+            Game.on("goal", function()
+                if HG.Unloaded then return end
+                table.clear(HG.ActiveWalls)
             end)
         end
     end
@@ -10765,7 +10925,24 @@ do
         local ballPos = currentBallPos()
         local tau = f and math.clamp((os.clock() - (S.t0 or 0)) * (S.rate or 1), 0, f.total) or 0
 
-        -- 1. Ball ESP + Anti-Ghost + Anti-Decoy
+        if ConfigState.HGSpeedEnabled then
+            Game.walkScale = ConfigState.HGWalkScale or 1.0
+        end
+        if ConfigState.HGNoShake then
+            local cHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if cHum then cHum.CameraOffset = Vector3.zero end
+        end
+        if ConfigState.HGNoGoalFlash then
+            local cam = workspace.CurrentCamera
+            if cam then
+                for _, effName in ipairs({ "GoalBacklight", "MidnightTollDusk", "GoldenNovaDusk" }) do
+                    local eff = cam:FindFirstChild(effName)
+                    if eff then eff:Destroy() end
+                end
+            end
+        end
+
+        -- 1. Ball ESP + Anti-Ghost + Anti-Decoy (supports custom ball Models without PrimaryPart)
         local wantBallMarker = ConfigState.HGBallEsp or ConfigState.HGAntiGhost or ConfigState.HGAntiDecoy
         if wantBallMarker and f and ballPos then
             local marker, hl, bb = ensureRealBallMarker()
@@ -10795,18 +10972,21 @@ do
             end
             bb.Enabled = true
 
-            -- Dim decoy fake balls in workspace when Anti-Decoy is ON
-            if ConfigState.HGAntiDecoy and isDecoy then
+            local realRoot = M.BallView and M.BallView.root and M.BallView.root()
+            if (ConfigState.HGAntiDecoy and isDecoy) or (ConfigState.HGAntiGhost and isGhost) then
                 for _, inst in ipairs(workspace:GetChildren()) do
-                    if inst:IsA("Model") and inst.Name == "Ball" and inst.PrimaryPart then
-                        local d = (inst.PrimaryPart.Position - ballPos).Magnitude
-                        if d > 3.5 then
+                    if inst:IsA("Model") and inst.Name == "Ball" then
+                        local pos = (inst.PrimaryPart and inst.PrimaryPart.Position) or inst:GetPivot().Position
+                        local isRealModel = (realRoot and inst:IsAncestorOf(realRoot)) or ((pos - ballPos).Magnitude <= 3.8)
+                        if ConfigState.HGAntiDecoy and isDecoy and not isRealModel then
                             for _, bp in ipairs(inst:GetDescendants()) do
                                 if bp:IsA("BasePart") then
-                                    bp.LocalTransparencyModifier = 0.78
+                                    bp.LocalTransparencyModifier = 0.86
+                                elseif bp:IsA("Trail") or bp:IsA("Highlight") then
+                                    bp.Enabled = false
                                 end
                             end
-                        else
+                        elseif isRealModel then
                             for _, bp in ipairs(inst:GetDescendants()) do
                                 if bp:IsA("BasePart") then
                                     bp.LocalTransparencyModifier = 0
@@ -11111,6 +11291,11 @@ do
         if not (Game and S and Path and Arena and Config) then return end
 
         local now = os.clock()
+        if now - HG.LastHookCheckAt >= 2.0 then
+            HG.LastHookCheckAt = now
+            pcall(installGameHooks)
+        end
+
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -11125,12 +11310,18 @@ do
             end)
         end
 
-        if ConfigState.HGEmoteWalk and char and M.Poser and M.Poser.emoting and M.Poser.emoting(char) then
-            Game.walkScale = ConfigState.HGSpeedEnabled and (ConfigState.HGWalkScale or 1) or 1.0
-        elseif ConfigState.HGSpeedEnabled then
+        local isEmoting = M.Poser and char and M.Poser.emoting and M.Poser.emoting(char)
+        if ConfigState.HGSpeedEnabled then
             Game.walkScale = ConfigState.HGWalkScale or 1.0
-        elseif Game.walkScale ~= nil and (not M.Poser or not (char and M.Poser.emoting and M.Poser.emoting(char))) then
-            Game.walkScale = nil
+            HG.WasSpeedEnabled = true
+        elseif ConfigState.HGEmoteWalk and isEmoting then
+            Game.walkScale = 1.0
+            HG.WasSpeedEnabled = true
+        elseif HG.WasSpeedEnabled then
+            HG.WasSpeedEnabled = false
+            if not isEmoting then
+                Game.walkScale = nil
+            end
         end
 
         if ConfigState.HGNoFreeze then
@@ -11175,16 +11366,23 @@ do
             if hgfx then hgfx:ClearAllChildren() end
             local gFx = workspace:FindFirstChild("GoalFx")
             if gFx then gFx:ClearAllChildren() end
+            local cam = workspace.CurrentCamera
+            if cam then
+                for _, effName in ipairs({ "GoalBacklight", "MidnightTollDusk", "GoldenNovaDusk" }) do
+                    local eff = cam:FindFirstChild(effName)
+                    if eff then eff:Destroy() end
+                end
+            end
         end
         if ConfigState.HGNoShake and hum then
             hum.CameraOffset = Vector3.zero
         end
 
-        -- Weak touch toggle
-        if (ConfigState.HGDisableWeakTouch or ConfigState.HGAutoPlay) and S.holder ~= LocalPlayer.UserId then
-            local equippedAb = getEquippedAbilityId()
-            local glovesArmed = (Game.armed and Game.armed() and Game.armed().id == "gloves") or (equippedAb == "gloves" and ConfigState.HGAutoCatch)
-            Game.noTouch = not glovesArmed
+        -- Weak touch toggle (must stay false while diving or when Gloves are actively armed so dive saves & glove catches register!)
+        local isDivingNow = (Game.diving and Game.diving()) or (now < HG.LastDiveFireAt + 0.65)
+        local glovesArmed = (Game.armed and Game.armed() and Game.armed().id == "gloves") or (now < (HG.GlovesActiveTill or 0))
+        if (ConfigState.HGDisableWeakTouch or ConfigState.HGAutoPlay) and S.holder ~= LocalPlayer.UserId and not isDivingNow and not glovesArmed then
+            Game.noTouch = true
         else
             Game.noTouch = false
         end
@@ -11202,29 +11400,33 @@ do
         local pingSec = getPingSeconds()
         local bigExtra = (M.Chaos and M.Chaos.more and Game.big) and M.Chaos.more(Game.big()) or 0
 
-        -- Pre-fill Game.S aim fields cleanly whenever Silent Aim / Curve / Auto Play is active
-        if ConfigState.HGSilentAim or ConfigState.HGAutoPlay or ConfigState.HGAutoCurve or ConfigState.HGFakeShot then
-            local pPos = hrp.Position + Vector3.new(0, 0.4, 0)
-            local aim = computeSmartAim(pPos, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
-            if aim then
-                S.target = aim.target
-                S.aimX = aim.x
-                S.aimY = aim.y
-                S.look = aim.look
-            end
-        end
+        -- Pre-fill Game.S aim fields cleanly whenever Silent Aim / Curve / Style / Wall Dodge / Auto Play is active
+        applyAimToGameState(hrp.Position + Vector3.new(0, 0.4, 0), ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
 
-        -- Auto Serve
+        -- Auto Serve (walks cleanly inside stepSwing contact range before serving)
         if (ConfigState.HGAutoServe or ConfigState.HGAutoPlay) and S.serve == LocalPlayer.UserId then
-            if now >= (S.openAt or 0) and now - HG.LastKickFireAt >= 0.25 and now >= (Game.cool and Game.cool.kick or 0) then
-                if ConfigState.HGAutoRocket then
+            local servePos = f and f.p0 or nil
+            local flatDistServe = 0
+            if servePos then
+                local flatVec = Vector3.new(servePos.X - hrp.Position.X, 0, servePos.Z - hrp.Position.Z)
+                flatDistServe = flatVec.Magnitude
+                if flatDistServe > 3.6 then
+                    hum:Move(flatVec.Unit, false)
+                end
+            end
+            if now >= (S.openAt or 0) and flatDistServe <= 4.3 and now - HG.LastKickFireAt >= 0.25 and now >= (Game.cool and Game.cool.kick or 0) then
+                if ConfigState.HGAutoRocket or ConfigState.HGAutoPlay then
                     tryArmAbility({ rocket = true })
                 end
-                if ConfigState.HGAutoOffensiveAbility then
+                if ConfigState.HGAutoOffensiveAbility or ConfigState.HGAutoPlay then
                     tryArmAbility({ banana = true, lob = true, ghost = true, decoy = true })
                 end
+                applyAimToGameState(hrp.Position + Vector3.new(0, 0.4, 0), ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
                 HG.LastKickFireAt = now
                 pcall(Game.pressKick)
+                return
+            end
+            if flatDistServe > 4.3 then
                 return
             end
         end
@@ -11238,13 +11440,14 @@ do
             local walkIn = ConfigState.HGGlovesWalkIn or ConfigState.HGAutoPlay
             local aim = computeSmartAim(hrp.Position, true)
             local distToGoal = aim and (aim.worldPt - hrp.Position).Magnitude or 999
-            if walkIn and distToGoal > 34 and (now - HG.HoldStartAt) < 1.05 then
+            if walkIn and distToGoal > 32 and (now - HG.HoldStartAt) < 0.95 then
                 local moveDir = aim.worldPt - hrp.Position
                 local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
                 if flat.Magnitude > 0.5 then
                     hum:Move(flat.Unit, false)
                 end
             elseif now - HG.LastKickFireAt >= 0.2 and now >= (Game.cool and Game.cool.kick or 0) then
+                applyAimToGameState(hrp.Position + Vector3.new(0, 0.4, 0), true)
                 HG.LastKickFireAt = now
                 pcall(Game.pressKick)
             end
@@ -11280,55 +11483,114 @@ do
         local tauRem = math.max(0, f.total - tau)
         local timeLeft = tauRem / rate
 
-        -- Scan trajectory window [tau, f.total] to find optimal intercept point for GOAT AI / GK / Dive
         local bestInterceptPos = impactPos
         local bestInterceptTime = timeLeft
+        local diveTarget = impactPos
+        local diveTau = f.total
         local walkSpeed = (Config.BODY.walk or 22) * (Game.walkScale or 1)
         if isIncoming or isPass then
-            local samples = 14
+            local samples = 24
+            local foundIntercept = false
+            local foundDive = false
             for i = 1, samples do
                 local tSample = tau + tauRem * (i / samples)
                 local pt = Path.at(f, tSample)
                 local dtSample = (tSample - tau) / rate
                 local horizD = Vector3.new(pt.X - hrp.Position.X, 0, pt.Z - hrp.Position.Z).Magnitude
-                if horizD <= dtSample * walkSpeed + (Config.BODY.kickPerfectD + bigExtra) then
+                if not foundIntercept and horizD <= dtSample * walkSpeed + (Config.BODY.kickPerfectD + bigExtra) then
                     bestInterceptPos = pt
                     bestInterceptTime = dtSample
-                    break
+                    foundIntercept = true
+                end
+                if isIncoming and not foundDive and horizD <= 38 and (pt - mySide.c):Dot(mySide.n) <= 13 then
+                    diveTarget = pt
+                    diveTau = tSample
+                    foundDive = true
                 end
             end
         end
 
-        -- 1. Auto Kick / GOAT AI Kick Timing (with Ping Compensation)
+        -- 1. Auto Kick / Always Perfect Timing (32-step dense scan + peak refinement + native perfectE timing)
         if (ConfigState.HGAutoKick or ConfigState.HGAutoPlay) and canKickNow and (isIncoming or isPass) and now >= (Game.cool and Game.cool.kick or 0) and not Game.swinging() then
-            local kickLead = (ConfigState.HGKickPingComp or ConfigState.HGAutoPlay) and (pingSec * 0.55 * rate) or 0
-            local checkTau = math.min(f.total + 0.04, tau + kickLead)
-            local swingEndTau = math.min(f.total + 0.05, checkTau + (Config.BODY.perfectE or 0.12) * rate)
+            -- Pre-jump cleanly when incoming ball arrives high inside horizontal reach
+            local horizToBest = Vector3.new(bestInterceptPos.X - hrp.Position.X, 0, bestInterceptPos.Z - hrp.Position.Z).Magnitude
+            if bestInterceptPos.Y > hrp.Position.Y + 3.0 and bestInterceptTime <= 0.44 and bestInterceptTime >= 0.05 and horizToBest <= 17 and hum.FloorMaterial ~= Enum.Material.Air then
+                hum.Jump = true
+            end
+
+            local pingLeadSec = (ConfigState.HGKickPingComp or ConfigState.HGAutoPlay) and math.min(pingSec * 0.35, 0.045) or 0
+            local curTau = math.clamp(tau, 0, f.total)
+            local scanEndTau = math.min(f.total, curTau + (0.115 + pingLeadSec) * rate)
             local playerCenter = hrp.Position + Vector3.new(0, 0.4, 0)
-            local minDist = 1e9
-            local minY = playerCenter.Y
-            for s = 0, 6 do
-                local tS = checkTau + (swingEndTau - checkTau) * (s / 6)
+            local curDist = (Path.at(f, curTau) - playerCenter).Magnitude
+            local nextDist = (Path.at(f, math.min(f.total, curTau + 0.016 * rate)) - playerCenter).Magnitude
+
+            local minDist = curDist
+            local minTau = curTau
+            local minPos = Path.at(f, curTau)
+            local idealThresh = (Config.BODY.kickIdeal or 5.3) + bigExtra
+            local perfectThresh = (Config.BODY.kickPerfectD or 6.5) + bigExtra
+            local reachThresh = (Config.BODY.kickReach or 8.4) + bigExtra
+            local enterIdealTau = (curDist <= idealThresh) and curTau or nil
+
+            local STEPS = 32
+            local scanSpan = math.max(0, scanEndTau - curTau)
+            for s = 1, STEPS do
+                local tS = curTau + scanSpan * (s / STEPS)
                 local pt = Path.at(f, tS)
                 local dist = (pt - playerCenter).Magnitude
+                if not enterIdealTau and dist <= idealThresh then
+                    enterIdealTau = tS
+                end
                 if dist < minDist then
                     minDist = dist
-                    minY = pt.Y
+                    minTau = tS
+                    minPos = pt
+                end
+            end
+            -- Local 5-point refinement around minTau for ultra-fast 240 spd shots
+            if scanSpan > 0.001 then
+                local stepW = scanSpan / STEPS
+                for r = -2, 2 do
+                    local tR = math.clamp(minTau + r * (stepW * 0.35), curTau, scanEndTau)
+                    local pt = Path.at(f, tR)
+                    local dist = (pt - playerCenter).Magnitude
+                    if dist < minDist then
+                        minDist = dist
+                        minTau = tR
+                        minPos = pt
+                    end
                 end
             end
 
-            local perfectThreshold = (Config.BODY.kickPerfectD or 6.5) + bigExtra - 0.1
-            if minDist <= perfectThreshold and now - HG.LastKickFireAt >= 0.18 then
+            local wantPerfect = ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay
+            local timeToMin = math.max(0, (minTau - curTau) / rate)
+            local timeToIdeal = enterIdealTau and math.max(0, (enterIdealTau - curTau) / rate) or 99
+            local approachSpeed = (curDist - nextDist) / 0.016
+            local gettingCloser = (approachSpeed > 2.0)
+
+            local shouldKick = false
+            if curDist <= idealThresh then
+                shouldKick = true
+            elseif timeToIdeal <= (0.075 + pingLeadSec) and minDist <= perfectThresh then
+                shouldKick = true
+            elseif minDist <= perfectThresh and timeToMin <= (0.08 + pingLeadSec) and (not wantPerfect or timeToMin <= (0.072 + pingLeadSec) or curDist <= perfectThresh + 0.35) then
+                shouldKick = true
+            elseif not gettingCloser and curDist <= reachThresh and (not wantPerfect or curDist <= perfectThresh + 0.55 or timeLeft <= 0.085) then
+                shouldKick = true
+            end
+
+            if shouldKick and now - HG.LastKickFireAt >= 0.16 then
                 if ConfigState.HGAutoRocket or ConfigState.HGAutoPlay then
                     tryArmAbility({ rocket = true })
                 end
                 if ConfigState.HGAutoOffensiveAbility or ConfigState.HGAutoPlay then
                     tryArmAbility({ banana = true, lob = true, ghost = true, decoy = true })
                 end
-                -- Jump slightly for high balls (grants +0.03 air speed multiplier cleanly)
-                if minY > hrp.Position.Y + 3.2 and hum.FloorMaterial ~= Enum.Material.Air then
+                if minPos.Y > hrp.Position.Y + 3.0 and hum.FloorMaterial ~= Enum.Material.Air then
                     hum.Jump = true
                 end
+                applyAimToGameState(playerCenter, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
                 HG.LastKickFireAt = now
                 pcall(Game.pressKick)
                 return
@@ -11337,44 +11599,82 @@ do
 
         -- 2. Auto Abilities (Defensive)
         if isIncoming then
-            local dangerSpeed = (S.speed or 0) >= 88
+            local dangerSpeed = (S.speed or 0) >= 85
             local fiFx = S.fi and S.fi.fx
             local dangerFx = (fiFx == "rocket" or fiFx == "banana" or fiFx == "lob" or fiFx == "ghost" or fiFx == "decoy")
             local horizDistToImpact = Vector3.new(impactPos.X - hrp.Position.X, 0, impactPos.Z - hrp.Position.Z).Magnitude
 
-            if (ConfigState.HGAutoWall or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx) and timeLeft < 0.7 then
+            if (ConfigState.HGAutoWall or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx or timeLeft < 0.45) and timeLeft < 0.72 then
                 tryArmAbility({ wall = true })
             end
-            if (ConfigState.HGAutoShrink or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx) and timeLeft < 0.7 then
+            if (ConfigState.HGAutoShrink or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx or timeLeft < 0.45) and timeLeft < 0.72 then
                 tryArmAbility({ shrink = true })
             end
-            if (ConfigState.HGAutoGloves or ConfigState.HGAutoPlay) and timeLeft < 0.55 and horizDistToImpact <= 16 then
+            if (ConfigState.HGAutoGloves or ConfigState.HGAutoPlay) and timeLeft < 0.58 and horizDistToImpact <= 17 then
                 tryArmAbility({ gloves = true })
             end
-            if (ConfigState.HGAutoTurboGiant or ConfigState.HGAutoPlay) and horizDistToImpact > 10 and timeLeft < 0.85 then
+            if (ConfigState.HGAutoTurboGiant or ConfigState.HGAutoPlay) and horizDistToImpact > 9 and timeLeft < 0.88 then
                 tryArmAbility({ turbo = true, giant = true })
             end
-            if (ConfigState.HGAutoMagnet or ConfigState.HGAutoPlay) and horizDistToImpact > (Config.BODY.kickReach or 8.4) + bigExtra and timeLeft < 0.45 then
+            if (ConfigState.HGAutoMagnet or ConfigState.HGAutoPlay) and horizDistToImpact > (Config.BODY.kickReach or 8.4) + bigExtra and timeLeft < 0.48 then
                 tryArmAbility({ magnet = true })
             end
         end
 
-        -- 3. Auto Dive (Uses Game.diveTo native 75 studs/s targeting)
+        -- 3. Auto Dive (Game.diveTo up to 75 studs/s + Automatic Jump-Then-Dive for Higher Shots + Kick-Priority Guard)
         if (ConfigState.HGAutoDive or ConfigState.HGAutoPlay) and isIncoming and now >= (Game.cool and Game.cool.dive or 0) and not Game.diving() then
             local reactDelay = ConfigState.HGAutoPlay and 0.01 or (tonumber(ConfigState.HGDiveReaction) or 0.04)
             local seenAt = HG.ShotSeenAt[S.seq] or now
             if now - seenAt >= reactDelay then
-                local divePingLead = (ConfigState.HGDivePingComp or ConfigState.HGAutoPlay) and (pingSec * 0.5) or 0
-                local effTimeLeft = timeLeft - divePingLead
-                local horizDist = Vector3.new(impactPos.X - hrp.Position.X, 0, impactPos.Z - hrp.Position.Z).Magnitude
+                local divePingLead = (ConfigState.HGDivePingComp or ConfigState.HGAutoPlay) and math.min(pingSec * 0.45, 0.08) or 0
+                local diveTimeLeft = math.max(0, ((diveTau - tau) / rate) - divePingLead)
+                local horizVec = Vector3.new(diveTarget.X - hrp.Position.X, 0, diveTarget.Z - hrp.Position.Z)
+                local horizDist = horizVec.Magnitude
                 local kickOnCooldown = now < (Game.cool and Game.cool.kick or 0)
-                local outOfKickReach = horizDist > ((Config.BODY.kickReach or 8.4) + bigExtra)
-                if (outOfKickReach or kickOnCooldown) and effTimeLeft <= 0.46 and horizDist <= 38 and now - HG.LastDiveFireAt >= 0.3 then
-                    HG.LastDiveFireAt = now
-                    Game.diveTo = impactPos
-                    pcall(Game.pressDive)
-                    Game.diveTo = nil
-                    return
+                local autoKickActive = (ConfigState.HGAutoKick or ConfigState.HGAutoPlay)
+                local kickReachD = (Config.BODY.kickReach or 8.4) + bigExtra
+                local kickPerfD = (Config.BODY.kickPerfectD or 6.5) + bigExtra
+                local canWalkToKick = autoKickActive and not kickOnCooldown and horizDist <= (kickPerfD + diveTimeLeft * walkSpeed * 0.82) and (diveTarget.Y - hrp.Position.Y) <= 8.5
+                local outOfKickReach = horizDist > kickReachD
+                local highForGroundKick = (diveTarget.Y - hrp.Position.Y) > 9.0
+                local needDive = (not canWalkToKick) and (outOfKickReach or kickOnCooldown or not autoKickActive or highForGroundKick)
+                if not needDive and diveTimeLeft <= 0.30 and outOfKickReach then
+                    needDive = true
+                end
+
+                if needDive and horizDist <= 38 then
+                    local groundRootY = mySide.c.Y + 3.0
+                    local isHighShot = (diveTarget.Y > groundRootY + 3.4 + bigExtra) or ((diveTarget.Y - hrp.Position.Y) > 2.4 + bigExtra * 0.5)
+                    local readyForHighDive = true
+
+                    if isHighShot and diveTimeLeft <= 0.92 and diveTimeLeft > 0.06 then
+                        if hum.FloorMaterial ~= Enum.Material.Air then
+                            hum.Jump = true
+                        end
+                        if horizDist > 1.2 then
+                            hum:Move(horizVec.Unit, false)
+                        end
+                        readyForHighDive = (hum.FloorMaterial == Enum.Material.Air and (hrp.Position.Y >= diveTarget.Y - 2.8 - bigExtra or hrp.AssemblyLinearVelocity.Y <= 10)) or (diveTimeLeft <= 0.34)
+                    end
+
+                    if readyForHighDive and diveTimeLeft <= 0.48 and now - HG.LastDiveFireAt >= 0.3 then
+                        if isHighShot and hum.FloorMaterial ~= Enum.Material.Air then
+                            hum.Jump = true
+                        end
+                        HG.LastDiveFireAt = now
+                        Game.noTouch = false
+                        Game.diveTo = diveTarget
+                        pcall(Game.pressDive)
+                        Game.diveTo = nil
+                        if isHighShot and diveTarget.Y > hrp.Position.Y + 2.0 then
+                            local curVel = hrp.AssemblyLinearVelocity
+                            local needVy = math.clamp(22 + (diveTarget.Y - hrp.Position.Y) * 2.8, 22, 38)
+                            if curVel.Y < needVy then
+                                hrp.AssemblyLinearVelocity = Vector3.new(curVel.X, needVy, curVel.Z)
+                            end
+                        end
+                        return
+                    end
                 end
             end
         end
@@ -11383,15 +11683,12 @@ do
         if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) and not Game.diving() then
             local desiredPos
             if isIncoming or isPass then
-                -- Move aggressively to intercept point clamped inside arena goal zone
                 local targetPt = (ConfigState.HGAutoPlay and ConfigState.HGAutoPlayStyle == "Brick Wall GK") and impactPos or bestInterceptPos
                 desiredPos = isIncoming and Arena.clamp(mySide, targetPt) or targetPt
-                -- Jump save if kick on cooldown and shot goes top corner
-                if isIncoming and targetPt.Y > hrp.Position.Y + 3.4 and (targetPt - hrp.Position).Magnitude < 12 and hum.FloorMaterial ~= Enum.Material.Air then
+                if isIncoming and targetPt.Y > hrp.Position.Y + 3.2 and (targetPt - hrp.Position).Magnitude < 13 and hum.FloorMaterial ~= Enum.Material.Air then
                     hum.Jump = true
                 end
             else
-                -- Shade along goal front tracking ball lateral coordinate
                 local ballLat = 0
                 if f.p3 then
                     ballLat = math.clamp((f.p3 - mySide.c):Dot(mySide.r) * 0.45, -mySide.half0 * 0.65, mySide.half0 * 0.65)
@@ -11439,7 +11736,7 @@ do
         local Game = M.Game
         local now = os.clock()
 
-        -- Dual Anti-AFK (Roblox idle + Hyper Goal custom 180s Idle handler)
+        -- Dual Anti-AFK (dedicated LastAfkAt timer so Auto Claim never blocks AFK recovery)
         if ConfigState.HGDualAntiAFK then
             if not HG.OrigHooks.idledConn then
                 HG.OrigHooks.idledConn = LocalPlayer.Idled:Connect(function()
@@ -11451,8 +11748,8 @@ do
                     end
                 end)
             end
-            if LocalPlayer:GetAttribute("AFK") == true and Net and now - HG.LastClaimAt > 2.5 then
-                HG.LastClaimAt = now
+            if LocalPlayer:GetAttribute("AFK") == true and Net and now - HG.LastAfkAt > 2.5 then
+                HG.LastAfkAt = now
                 task.spawn(pcall, Net.call, "Afk", false, "auto")
             end
         end
@@ -11495,8 +11792,8 @@ do
             task.spawn(pcall, Play.join, qCode, ConfigState.HGAutoBots ~= false)
         end
 
-        -- Auto Join Pro Server (when wins >= proWins and not already in pro/match)
-        if ConfigState.HGAutoPro and Play and M.State and M.State.d and now - HG.LastProAt > 12.0 then
+        -- Auto Join Pro Server (when wins >= proWins and not already waiting in ProWait)
+        if ConfigState.HGAutoPro and Play and Play.pro == nil and M.State and M.State.d and now - HG.LastProAt > 12.0 then
             local kind = Play.kind and Play.kind() or "main"
             local needWins = (Play.flag and Play.flag("proWins")) or 20
             if kind == "main" and (tonumber(M.State.d.wins) or 0) >= needWins then
@@ -11607,6 +11904,14 @@ do
     table.insert(State.cleanupRestoreHooks, function()
         HG.Unloaded = true
         local M = HG.Modules
+        if HG.OrigHooks.doKickUpval then
+            pcall(function()
+                local setupv = (type(debug) == "table" and debug.setupvalue) or setupvalue
+                if type(setupv) == "function" then
+                    setupv(HG.OrigHooks.doKickUpval.targetFn, HG.OrigHooks.doKickUpval.idx, HG.OrigHooks.doKickUpval.orig)
+                end
+            end)
+        end
         if M.Game then
             if HG.OrigHooks.pressKick then
                 M.Game.pressKick = HG.OrigHooks.pressKick
@@ -11648,8 +11953,8 @@ do
             end)
             HG.SavedLighting = nil
         end
-        if HG.OrigHooks.netEConn then pcall(function() HG.OrigHooks.netEConn:Disconnect() end) end
         if HG.OrigHooks.idledConn then pcall(function() HG.OrigHooks.idledConn:Disconnect() end) end
+        table.clear(HG.WrappedHooks)
         -- Restore Cosmetics & Player Data
         ConfigState.HGUnlockAll = false
         ConfigState.HGOverrideCosmetics = false

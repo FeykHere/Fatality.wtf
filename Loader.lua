@@ -25,6 +25,8 @@ local function __CoreXYZ_RunGateway()
 			-- Ragdoll Soccer
 			[10770730129] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			[9007358025] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
+			-- Hyper Goal
+			[10778856433] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua",
 		},
 		SupportedPlaces = {
 			-- One Shot
@@ -40,6 +42,8 @@ local function __CoreXYZ_RunGateway()
 			-- Ragdoll Soccer
 			[106931373443671] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			[109403287598520] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
+			-- Hyper Goal
+			[134033829554817] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua",
 		},
 		FallbackUrls = {
 			[9294074907] = "https://pastefy.app/8H3y5w4k/raw",
@@ -988,6 +992,8 @@ local function __CoreXYZ_RunGateway()
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua"
 				elseif string.find(pName, "one shot", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua"
+				elseif string.find(pName, "hyper goal", 1, true) then
+					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua"
 				end
 			end)
 		end
