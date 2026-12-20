@@ -4758,11 +4758,13 @@ local function createDropdown(page, text, options, defaultOpt, callback)
     headerGrad.Parent = optLbl
 
     State.liveFlowGradients = State.liveFlowGradients or {}
-    table.insert(State.liveFlowGradients, {
+    local headerFlowItem = {
         Gradient = headerGrad,
         Kind = "ronaldo",
         Speed = 3.2,
-    })
+        Active = false,
+    }
+    table.insert(State.liveFlowGradients, headerFlowItem)
 
     local function getOptThemeKind(valStr)
         local lower = string.lower(tostring(valStr or ""))
@@ -4781,6 +4783,7 @@ local function createDropdown(page, text, options, defaultOpt, callback)
     local function syncHeaderLabelStyle(valStr)
         local themeKind = getOptThemeKind(valStr)
         optLbl.Text = tostring(valStr)
+        headerFlowItem.Active = (themeKind == "ronaldo")
         if themeKind == "ronaldo" then
             optLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
             optLbl.TextStrokeColor3 = Color3.fromRGB(14, 16, 22)
@@ -4876,6 +4879,7 @@ local function createDropdown(page, text, options, defaultOpt, callback)
                         Gradient = btnGrad,
                         Kind = "ronaldo",
                         Speed = 3.2,
+                        Active = true,
                     })
                 end
             end
@@ -8465,6 +8469,7 @@ local function setFreecamEnabled(enabled)
 
     if enabled and cam then
         State.freecamPos = cam.CFrame.Position
+        State.freecamRot = cam.CFrame - cam.CFrame.Position
         if hrp then
             hrp.Anchored = true
         end
@@ -8540,7 +8545,7 @@ local function applyHeadless(state)
             head.Transparency = State.headlessCache.HeadTransparency
         end
         for inst, origT in pairs(State.headlessCache) do
-            if type(inst) == "table" and inst.Parent then
+            if typeof(inst) == "Instance" and inst.Parent then
                 pcall(function() inst.Transparency = origT end)
             end
         end
@@ -10090,7 +10095,7 @@ do
             end
             finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), chosenRad) * baseDir).Unit
         elseif ConfigState.HGFakeShot then
-            local sign = (bestAimX >= 0) and -1 or 1
+            local sign = (bestAimX >= 0) and 1 or -1
             finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), sign * math.rad(68)) * baseDir).Unit
         end
 
@@ -11443,12 +11448,23 @@ do
             HG.SavedLighting = nil
         end
 
-        -- Disable Goal & KO Flash cleanup
+        -- Disable Goal & KO Flash cleanup (selective flash cleanup so ball/wall/ability FX stay intact)
         if ConfigState.HGNoGoalFlash then
-            local fxFolder = workspace:FindFirstChild("Fx")
-            if fxFolder then fxFolder:ClearAllChildren() end
-            local hgfx = workspace:FindFirstChild("HGFX")
-            if hgfx then hgfx:ClearAllChildren() end
+            local function clearFlashChildren(container)
+                if not container then return end
+                for _, ch in ipairs(container:GetChildren()) do
+                    local nLower = string.lower(ch.Name or "")
+                    if string.find(nLower, "goal", 1, true)
+                        or string.find(nLower, "flash", 1, true)
+                        or string.find(nLower, "knockout", 1, true)
+                        or string.find(nLower, "dusk", 1, true)
+                        or string.find(nLower, "ko", 1, true) then
+                        ch:Destroy()
+                    end
+                end
+            end
+            clearFlashChildren(workspace:FindFirstChild("Fx"))
+            clearFlashChildren(workspace:FindFirstChild("HGFX"))
             local gFx = workspace:FindFirstChild("GoalFx")
             if gFx then gFx:ClearAllChildren() end
             local cam = workspace.CurrentCamera
@@ -11543,7 +11559,7 @@ do
                 end
             end
             local walkInStopDist = (isRonaldo or isAggressive) and 22 or 32
-            if walkIn and distToGoal > walkInStopDist and minEnemyNear > 10.5 and (now - HG.HoldStartAt) < 1.05 then
+            if aim and walkIn and distToGoal > walkInStopDist and minEnemyNear > 10.5 and (now - HG.HoldStartAt) < 1.05 then
                 local moveDir = aim.worldPt - hrp.Position
                 local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
                 if flat.Magnitude > 0.5 then
@@ -15158,10 +15174,21 @@ do
             camera.CameraType = Enum.CameraType.Scriptable
             local hum = State.cachedLocalHum
             local moveDir = (hum and hum.MoveDirection) or Vector3.zero
+            local vert = 0
+            if UserInputService and not UserInputService:GetFocusedTextBox() then
+                if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
+                    vert = vert + 1
+                end
+                if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
+                    vert = vert - 1
+                end
+            end
             local curPos = State.freecamPos or camera.CFrame.Position
-            local nextPos = curPos + (moveDir * (ConfigState.FreecamSpeed * safeDt))
+            local fcRot = State.freecamRot or (camera.CFrame - camera.CFrame.Position)
+            local totalMove = moveDir + Vector3.new(0, vert, 0)
+            local nextPos = curPos + (totalMove * (ConfigState.FreecamSpeed * safeDt))
             State.freecamPos = nextPos
-            camera.CFrame = CFrame.new(nextPos, nextPos + Vector3.new(0, 0, -1))
+            camera.CFrame = CFrame.new(nextPos) * fcRot
         elseif State.spectatingPlayerName then
             for _, p in ipairs(Players:GetPlayers()) do
                 if p.Name == State.spectatingPlayerName and p.Character then
@@ -15379,7 +15406,7 @@ do
                     local grad = fItem and fItem.Gradient
                     if not (grad and grad.Parent) then
                         table.remove(State.liveFlowGradients, i)
-                    elseif grad.Enabled ~= false then
+                    elseif grad.Enabled ~= false and fItem.Active ~= false then
                         local flowPhase = animClock * (fItem.Speed or 3.2)
                         local kps = {}
                         for k = 0, 6 do
