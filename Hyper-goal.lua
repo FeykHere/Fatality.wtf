@@ -653,7 +653,7 @@ local ConfigState = {
     HGAutoOffensiveAbility = false,
     -- Hyper Goal: Automation
     HGAutoPlay = false,
-    HGAutoPlayStyle = "Balanced GOAT",
+    HGAutoPlayStyle = "Balanced",
     HGAutoQueue = false,
     HGQueueMode = "1v1 (c1)",
     HGAutoBots = true,
@@ -795,6 +795,7 @@ local State = {
     currentFPS = 60,
     currentOnePercentLow = 55,
     liveGradients = {},
+    liveFlowGradients = {},
     liveParticles = {},
     christmasLights = {},
     christmasSnowflakes = {},
@@ -1782,7 +1783,7 @@ do
         "[+] Added Save-Key toggle with automatic key expiry check & direct launch",
         "[+] Added one-time per-update Changelog " .. CHANGELOG_VERSION .. " popup note",
         "[+] Added professional multi-stop Red & Green Key System gradients",
-        "[+] Full Hyper Goal Engine (Auto Kick, Silent Aim, Curve, Dive Aimbot, GOAT AI)",
+        "[+] Full Hyper Goal Engine (Auto Kick, Silent Aim, Curve, Dive Aimbot, Auto Play)",
         "[+] Anti-Ghost / Anti-Decoy Ball ESP, 3D Bezier Trajectory & Mystery Predictor",
         "[+] Auto Rewards/Codes/Packs, Emote Speed/Walk/Spam & Player Data Spoofer",
     })
@@ -4743,13 +4744,31 @@ local function createDropdown(page, text, options, defaultOpt, callback)
         ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 22, 26)),
     })
 
+    local RONALDO_GRAD_SEQ = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+        ColorSequenceKeypoint.new(0.25, Color3.fromRGB(224, 230, 240)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(175, 185, 202)),
+        ColorSequenceKeypoint.new(0.75, Color3.fromRGB(224, 230, 240)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+    })
+
     local headerGrad = Instance.new("UIGradient")
     headerGrad.Color = REC_GRAD_SEQ
     headerGrad.Enabled = false
     headerGrad.Parent = optLbl
 
+    State.liveFlowGradients = State.liveFlowGradients or {}
+    table.insert(State.liveFlowGradients, {
+        Gradient = headerGrad,
+        Kind = "ronaldo",
+        Speed = 3.2,
+    })
+
     local function getOptThemeKind(valStr)
         local lower = string.lower(tostring(valStr or ""))
+        if string.find(lower, "ronaldo", 1, true) ~= nil then
+            return "ronaldo"
+        end
         if string.find(lower, "lev yashin", 1, true) ~= nil then
             return "yashin"
         end
@@ -4762,19 +4781,28 @@ local function createDropdown(page, text, options, defaultOpt, callback)
     local function syncHeaderLabelStyle(valStr)
         local themeKind = getOptThemeKind(valStr)
         optLbl.Text = tostring(valStr)
-        if themeKind == "yashin" then
+        if themeKind == "ronaldo" then
+            optLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+            optLbl.TextStrokeColor3 = Color3.fromRGB(14, 16, 22)
+            optLbl.TextStrokeTransparency = 0.28
+            headerGrad.Color = RONALDO_GRAD_SEQ
+            headerGrad.Enabled = true
+        elseif themeKind == "yashin" then
             optLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
             optLbl.TextStrokeColor3 = Color3.fromRGB(72, 72, 78)
+            optLbl.TextStrokeTransparency = 0.5
             headerGrad.Color = YASHIN_GRAD_SEQ
             headerGrad.Enabled = true
         elseif themeKind == "recommended" then
             optLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
             optLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+            optLbl.TextStrokeTransparency = 0.5
             headerGrad.Color = REC_GRAD_SEQ
             headerGrad.Enabled = true
         else
             headerGrad.Enabled = false
             optLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+            optLbl.TextStrokeTransparency = 0.5
             optLbl.TextColor3 = Color3.fromRGB(220, 220, 220)
         end
     end
@@ -4830,8 +4858,8 @@ local function createDropdown(page, text, options, defaultOpt, callback)
             optBtn.Font = Enum.Font.Code
             optBtn.Text = tostring(opt)
             optBtn.TextColor3 = hasSpecialGrad and Color3.fromRGB(255, 255, 255) or ((opt == selected) and Theme.Accent or Color3.fromRGB(185, 185, 185))
-            optBtn.TextStrokeColor3 = (optTheme == "yashin") and Color3.fromRGB(72, 72, 78) or Color3.fromRGB(0, 0, 0)
-            optBtn.TextStrokeTransparency = 0.5
+            optBtn.TextStrokeColor3 = (optTheme == "ronaldo") and Color3.fromRGB(14, 16, 22) or ((optTheme == "yashin") and Color3.fromRGB(72, 72, 78) or Color3.fromRGB(0, 0, 0))
+            optBtn.TextStrokeTransparency = (optTheme == "ronaldo") and 0.28 or 0.5
             optBtn.TextSize = 12
             optBtn.TextXAlignment = Enum.TextXAlignment.Left
             optBtn.ZIndex = 16
@@ -4841,8 +4869,15 @@ local function createDropdown(page, text, options, defaultOpt, callback)
             optPad.Parent = optBtn
             if hasSpecialGrad then
                 local btnGrad = Instance.new("UIGradient")
-                btnGrad.Color = (optTheme == "yashin") and YASHIN_GRAD_SEQ or REC_GRAD_SEQ
+                btnGrad.Color = (optTheme == "ronaldo") and RONALDO_GRAD_SEQ or ((optTheme == "yashin") and YASHIN_GRAD_SEQ or REC_GRAD_SEQ)
                 btnGrad.Parent = optBtn
+                if optTheme == "ronaldo" then
+                    table.insert(State.liveFlowGradients, {
+                        Gradient = btnGrad,
+                        Kind = "ronaldo",
+                        Speed = 3.2,
+                    })
+                end
             end
             table.insert(optionButtons, optBtn)
 
@@ -9629,6 +9664,8 @@ local HG = {
     LastAbilityFireAt = 0,
     GlovesActiveTill = 0,
     WasSpeedEnabled = false,
+    DesiredMoveDir = nil,
+    WasAutoMoving = false,
     GameOnRegistered = false,
     LastHookCheckAt = 0,
     OrigHooks = {},
@@ -9794,7 +9831,17 @@ do
         return hrp.Position, hrp.AssemblyLinearVelocity
     end
 
-    -- Select best opponent side and unguarded goal spot (with 3x3 grid, velocity lead, wall dodge, chaos tiny, multi-angle curve & bounce pitch)
+    local function getActivePlayStyle()
+        local raw = tostring(ConfigState.HGAutoPlayStyle or "Balanced")
+        if raw == "Ronaldo" then
+            return "Ronaldo"
+        elseif raw == "Aggressive" or raw == "Hyper Aggressive" then
+            return "Aggressive"
+        end
+        return "Balanced"
+    end
+
+    -- Select best opponent side and unguarded goal spot (with 5x3 grid, velocity lead, wall dodge, chaos tiny, multi-angle curve & bounce pitch)
     local function computeSmartAim(fromPos, forceSmart)
         local M = HG.Modules
         local Game = M.Game
@@ -9809,8 +9856,12 @@ do
         local bestOpenScore = -1e9
         local bestAimX, bestAimY = 0, 6
 
-        local dirMode = forceSmart and "Smart (Least Guarded)" or (ConfigState.HGTargetDirection or "Smart (Least Guarded)")
-        local wantSmartSide = (dirMode == "Smart (Least Guarded)") or forceSmart or not S.target or S.target == mySideIdx
+        local playStyle = ConfigState.HGAutoPlay and getActivePlayStyle() or nil
+        local isRonaldo = (playStyle == "Ronaldo")
+        local isAggressive = (playStyle == "Aggressive")
+        local smartOverride = forceSmart or isRonaldo or isAggressive
+        local dirMode = smartOverride and "Smart (Least Guarded)" or (ConfigState.HGTargetDirection or "Smart (Least Guarded)")
+        local wantSmartSide = (dirMode == "Smart (Least Guarded)") or smartOverride or not S.target or S.target == mySideIdx
 
         local bigScale = 1
         pcall(function() bigScale = Game.big() end)
@@ -9922,10 +9973,10 @@ do
                             local dd = (d.pos - worldPt).Magnitude - d.reachPen
                             if dd < minDefDist then minDefDist = dd end
                         end
-                        local shelfBonus = (cy == yTop and 1.8 or 0) + (math.abs(xf) > 0.8 and 1.1 or 0)
+                        local shelfBonus = (cy == yTop and (isRonaldo and 2.6 or 1.8) or 0) + (math.abs(xf) > 0.8 and (isRonaldo and 1.65 or (isAggressive and 1.4 or 1.1)) or 0)
                         local spotScore = minDefDist + shelfBonus
                         if wallActive and math.abs(cx) < 5.8 and cy < 8.8 then
-                            spotScore = spotScore - 24
+                            spotScore = spotScore - 26
                         end
                         if spotScore > bestSpotScore then
                             bestSpotScore = spotScore
@@ -9936,7 +9987,7 @@ do
             end
 
             -- Auto Wall Dodge adjustment
-            if ConfigState.HGWallDodge and wallActive then
+            if (ConfigState.HGWallDodge or isRonaldo or isAggressive) and wallActive then
                 if math.abs(testX) < 6.0 and testY < 9.0 then
                     testY = maxY - 0.2
                     if testX >= 0 then
@@ -9977,39 +10028,65 @@ do
         local baseDir = (flatDist > 0.1) and flatToGoal.Unit or (-bestSide.n)
         local finalLook = baseDir
 
-        -- Auto Curve + Curve Strength (100% - 500%) with multi-point defender clearance check
-        if ConfigState.HGAutoCurve then
+        -- Auto Curve + Curve Strength (100% - 500%) + Ronaldo max 78-deg crazy curve arc sweep
+        local wantCurve = ConfigState.HGAutoCurve or (playStyle ~= nil)
+        if wantCurve then
             local strengthPct = math.clamp(tonumber(ConfigState.HGCurveStrength) or 180, 100, 500)
             local deg = math.clamp(24 + (strengthPct - 100) / 400 * 54, 15, 78)
+            if isRonaldo then
+                deg = 78
+            elseif isAggressive then
+                deg = math.max(deg, 62)
+            elseif playStyle == "Balanced" then
+                deg = math.max(deg, 42)
+            end
             local defaultSign = (bestAimX >= 0) and -1 or 1
             local chosenRad = defaultSign * math.rad(deg)
-            if not ConfigState.HGFakeShot and #allPitchDefenders > 0 then
-                local candidateAngles = {
+            if ConfigState.HGFakeShot and not isRonaldo then
+                chosenRad = ((bestAimX >= 0) and 1 or -1) * math.rad(deg)
+            elseif #allPitchDefenders > 0 or isRonaldo then
+                local candidateAngles = isRonaldo and {
+                    defaultSign * 78,
+                    -defaultSign * 78,
+                    defaultSign * 66,
+                    -defaultSign * 66,
+                    defaultSign * 52,
+                    -defaultSign * 52,
+                } or {
                     defaultSign * deg,
                     -defaultSign * deg,
                     defaultSign * math.min(deg, 46),
                     -defaultSign * math.min(deg, 46),
                 }
+                local targetWallActive = HG.ActiveWalls[bestSide.i] and (nowClk < HG.ActiveWalls[bestSide.i])
+                local wallCenter = targetWallActive and (bestSide.c + bestSide.n * 3.0 + Vector3.new(0, 3.6, 0)) or nil
                 local bestClr = -1e9
-                for _, candDeg in ipairs(candidateAngles) do
+                for idxAng, candDeg in ipairs(candidateAngles) do
                     local radTest = math.rad(candDeg)
                     local lookTest = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), radTest) * baseDir).Unit
-                    local probe1 = p0 + lookTest * math.min(18, flatDist * 0.36)
-                    local probe2 = p0:Lerp(targetWorld, 0.56) + lookTest * 8
+                    local probe1 = p0 + lookTest * math.min(18, flatDist * 0.32)
+                    local probe2 = p0:Lerp(targetWorld, 0.54) + lookTest * 9
+                    local probe3 = p0:Lerp(targetWorld, 0.78) + lookTest * 4
                     local minD = 120
                     for _, d in ipairs(allPitchDefenders) do
                         local d1 = (d.pos - probe1).Magnitude - d.reachPen
                         local d2 = (d.pos - probe2).Magnitude - d.reachPen
-                        local dm = math.min(d1, d2)
+                        local d3 = (d.pos - probe3).Magnitude - d.reachPen
+                        local dm = math.min(d1, d2, d3)
                         if dm < minD then minD = dm end
                     end
-                    if minD > bestClr then
-                        bestClr = minD
+                    if wallCenter then
+                        local wClr = math.min((probe2 - wallCenter).Magnitude, (probe3 - wallCenter).Magnitude)
+                        if wClr < 8.5 then
+                            minD = minD - (8.5 - wClr) * 2.5
+                        end
+                    end
+                    local curveBonus = isRonaldo and (math.abs(candDeg) / 78 * 1.4 - (idxAng - 1) * 0.05) or 0
+                    if (minD + curveBonus) > bestClr then
+                        bestClr = minD + curveBonus
                         chosenRad = radTest
                     end
                 end
-            elseif ConfigState.HGFakeShot then
-                chosenRad = ((bestAimX >= 0) and 1 or -1) * math.rad(deg)
             end
             finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), chosenRad) * baseDir).Unit
         elseif ConfigState.HGFakeShot then
@@ -11281,14 +11358,22 @@ do
 
     -- Main Hyper Goal Physics / Combat / Automation Loop
     local function stepGameplay(dt)
-        if HG.Unloaded or not HG.Ready then return end
+        if HG.Unloaded or not HG.Ready then
+            HG.DesiredMoveDir = nil
+            return
+        end
         local M = HG.Modules
         local Game = M.Game
         local Path = M.Path
         local Arena = M.Arena
         local Config = M.Config
         local S = Game and Game.S
-        if not (Game and S and Path and Arena and Config) then return end
+        if not (Game and S and Path and Arena and Config) then
+            HG.DesiredMoveDir = nil
+            return
+        end
+
+        HG.DesiredMoveDir = nil
 
         local now = os.clock()
         if now - HG.LastHookCheckAt >= 2.0 then
@@ -11400,6 +11485,10 @@ do
         local pingSec = getPingSeconds()
         local bigExtra = (M.Chaos and M.Chaos.more and Game.big) and M.Chaos.more(Game.big()) or 0
 
+        local playStyle = ConfigState.HGAutoPlay and getActivePlayStyle() or nil
+        local isRonaldo = (playStyle == "Ronaldo")
+        local isAggressive = (playStyle == "Aggressive")
+
         -- Pre-fill Game.S aim fields cleanly whenever Silent Aim / Curve / Style / Wall Dodge / Auto Play is active
         applyAimToGameState(hrp.Position + Vector3.new(0, 0.4, 0), ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
 
@@ -11410,8 +11499,11 @@ do
             if servePos then
                 local flatVec = Vector3.new(servePos.X - hrp.Position.X, 0, servePos.Z - hrp.Position.Z)
                 flatDistServe = flatVec.Magnitude
-                if flatDistServe > 3.6 then
+                if flatDistServe > 3.4 then
+                    HG.DesiredMoveDir = flatVec.Unit
                     hum:Move(flatVec.Unit, false)
+                else
+                    HG.DesiredMoveDir = Vector3.zero
                 end
             end
             if now >= (S.openAt or 0) and flatDistServe <= 4.3 and now - HG.LastKickFireAt >= 0.25 and now >= (Game.cool and Game.cool.kick or 0) then
@@ -11440,13 +11532,28 @@ do
             local walkIn = ConfigState.HGGlovesWalkIn or ConfigState.HGAutoPlay
             local aim = computeSmartAim(hrp.Position, true)
             local distToGoal = aim and (aim.worldPt - hrp.Position).Magnitude or 999
-            if walkIn and distToGoal > 32 and (now - HG.HoldStartAt) < 0.95 then
+            local minEnemyNear = 999
+            if aim and S.info and S.info.sides and S.info.sides[aim.target] and S.info.sides[aim.target].who then
+                for _, entry in ipairs(S.info.sides[aim.target].who) do
+                    local ePos = getFigurePos(entry[1])
+                    if ePos then
+                        local ed = (ePos - hrp.Position).Magnitude
+                        if ed < minEnemyNear then minEnemyNear = ed end
+                    end
+                end
+            end
+            local walkInStopDist = (isRonaldo or isAggressive) and 22 or 32
+            if walkIn and distToGoal > walkInStopDist and minEnemyNear > 10.5 and (now - HG.HoldStartAt) < 1.05 then
                 local moveDir = aim.worldPt - hrp.Position
                 local flat = Vector3.new(moveDir.X, 0, moveDir.Z)
                 if flat.Magnitude > 0.5 then
+                    HG.DesiredMoveDir = flat.Unit
                     hum:Move(flat.Unit, false)
                 end
             elseif now - HG.LastKickFireAt >= 0.2 and now >= (Game.cool and Game.cool.kick or 0) then
+                if isRonaldo or isAggressive or ConfigState.HGAutoOffensiveAbility then
+                    tryArmAbility({ banana = true, lob = true, ghost = true, decoy = true })
+                end
                 applyAimToGameState(hrp.Position + Vector3.new(0, 0.4, 0), true)
                 HG.LastKickFireAt = now
                 pcall(Game.pressKick)
@@ -11454,15 +11561,24 @@ do
             return
         end
 
-        -- Active Ball Flight Processing
+        -- Active Ball Flight Processing vs Between-Play Bisector Guard
         if not (f and not f.still and not S.over) then
-            -- Between rallies: Auto Goalkeeper / GOAT AI returns to optimal home guard spot
             if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) and not Game.diving() then
-                local homePos = mySide.c + mySide.n * 5.5
+                local refPos = (f and f.p0) or (S.serve and getFigurePos(S.serve)) or currentBallPos() or (S.A and S.A.mid) or (mySide.c + mySide.n * 24)
+                local maxDepth = math.max(5.5, (mySide.depth or 14) - 1.5)
+                local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.78)
+                local toRef = Vector3.new(refPos.X - mySide.c.X, 0, refPos.Z - mySide.c.Z)
+                local refDepth = math.max(8, toRef:Dot(mySide.n))
+                local refLat = toRef:Dot(mySide.r)
+                local guardDepth = isRonaldo and math.min(maxDepth, 11.5) or (isAggressive and math.min(maxDepth, 10.5) or (ConfigState.HGAutoPlay and 6.8 or 5.2))
+                local guardLat = math.clamp(refLat * math.clamp(guardDepth / refDepth, 0.28, 0.90), -maxLat, maxLat)
+                local homePos = Arena.clamp(mySide, mySide.c + mySide.n * guardDepth + mySide.r * guardLat)
                 local toHome = Vector3.new(homePos.X - hrp.Position.X, 0, homePos.Z - hrp.Position.Z)
-                if toHome.Magnitude > 1.5 then
+                if toHome.Magnitude > 0.65 then
+                    HG.DesiredMoveDir = toHome.Unit
                     hum:Move(toHome.Unit, false)
                 else
+                    HG.DesiredMoveDir = Vector3.zero
                     hum:Move(Vector3.zero, false)
                 end
             end
@@ -11477,7 +11593,7 @@ do
         local isIncoming = (f.target == S.mySide)
         local isPass = (ConfigState.HGAutoPass or ConfigState.HGAutoPlay) and Game.passable and Game.passable()
 
-        -- Calculate predicted ball arrival point & earliest close-approach tau
+        -- Calculate predicted ball arrival point, earliest intercept, & optimal goal-plane block point
         local impactPos = f.p3 or mySide.c
         local rate = math.max(0.1, S.rate or 1)
         local tauRem = math.max(0, f.total - tau)
@@ -11485,27 +11601,38 @@ do
 
         local bestInterceptPos = impactPos
         local bestInterceptTime = timeLeft
+        local foundIntercept = false
+        local goalLineBlockPos = impactPos
+        local bestPlaneScore = 1e9
         local diveTarget = impactPos
         local diveTau = f.total
         local walkSpeed = (Config.BODY.walk or 22) * (Game.walkScale or 1)
         if isIncoming or isPass then
             local samples = 24
-            local foundIntercept = false
             local foundDive = false
+            local reachPad = (isRonaldo or isAggressive) and (Config.BODY.kickPerfectD + 1.2 + bigExtra) or (Config.BODY.kickPerfectD + bigExtra)
             for i = 1, samples do
                 local tSample = tau + tauRem * (i / samples)
                 local pt = Path.at(f, tSample)
                 local dtSample = (tSample - tau) / rate
                 local horizD = Vector3.new(pt.X - hrp.Position.X, 0, pt.Z - hrp.Position.Z).Magnitude
-                if not foundIntercept and horizD <= dtSample * walkSpeed + (Config.BODY.kickPerfectD + bigExtra) then
+                local depthInBox = (pt - mySide.c):Dot(mySide.n)
+                if not foundIntercept and horizD <= dtSample * walkSpeed + reachPad then
                     bestInterceptPos = pt
                     bestInterceptTime = dtSample
                     foundIntercept = true
                 end
-                if isIncoming and not foundDive and horizD <= 38 and (pt - mySide.c):Dot(mySide.n) <= 13 then
-                    diveTarget = pt
-                    diveTau = tSample
-                    foundDive = true
+                if isIncoming then
+                    local planeDiff = math.abs(depthInBox - 3.0)
+                    if depthInBox >= -0.5 and planeDiff < bestPlaneScore then
+                        bestPlaneScore = planeDiff
+                        goalLineBlockPos = pt
+                    end
+                    if not foundDive and horizD <= 38 and depthInBox <= 13 then
+                        diveTarget = pt
+                        diveTau = tSample
+                        foundDive = true
+                    end
                 end
             end
         end
@@ -11587,8 +11714,10 @@ do
                 if ConfigState.HGAutoOffensiveAbility or ConfigState.HGAutoPlay then
                     tryArmAbility({ banana = true, lob = true, ghost = true, decoy = true })
                 end
-                if minPos.Y > hrp.Position.Y + 3.0 and hum.FloorMaterial ~= Enum.Material.Air then
-                    hum.Jump = true
+                if (minPos.Y > hrp.Position.Y + 3.0 or isRonaldo) and hum.FloorMaterial ~= Enum.Material.Air then
+                    if minPos.Y > hrp.Position.Y + 2.6 then
+                        hum.Jump = true
+                    end
                 end
                 applyAimToGameState(playerCenter, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
                 HG.LastKickFireAt = now
@@ -11599,24 +11728,24 @@ do
 
         -- 2. Auto Abilities (Defensive)
         if isIncoming then
-            local dangerSpeed = (S.speed or 0) >= 85
+            local dangerSpeed = (S.speed or 0) >= (isRonaldo and 70 or 85)
             local fiFx = S.fi and S.fi.fx
             local dangerFx = (fiFx == "rocket" or fiFx == "banana" or fiFx == "lob" or fiFx == "ghost" or fiFx == "decoy")
             local horizDistToImpact = Vector3.new(impactPos.X - hrp.Position.X, 0, impactPos.Z - hrp.Position.Z).Magnitude
 
-            if (ConfigState.HGAutoWall or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx or timeLeft < 0.45) and timeLeft < 0.72 then
+            if (ConfigState.HGAutoWall or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx or timeLeft < 0.48) and timeLeft < 0.74 then
                 tryArmAbility({ wall = true })
             end
-            if (ConfigState.HGAutoShrink or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx or timeLeft < 0.45) and timeLeft < 0.72 then
+            if (ConfigState.HGAutoShrink or ConfigState.HGAutoPlay) and (dangerSpeed or dangerFx or timeLeft < 0.48) and timeLeft < 0.74 then
                 tryArmAbility({ shrink = true })
             end
-            if (ConfigState.HGAutoGloves or ConfigState.HGAutoPlay) and timeLeft < 0.58 and horizDistToImpact <= 17 then
+            if (ConfigState.HGAutoGloves or ConfigState.HGAutoPlay) and timeLeft < 0.60 and horizDistToImpact <= 17.5 then
                 tryArmAbility({ gloves = true })
             end
-            if (ConfigState.HGAutoTurboGiant or ConfigState.HGAutoPlay) and horizDistToImpact > 9 and timeLeft < 0.88 then
+            if (ConfigState.HGAutoTurboGiant or ConfigState.HGAutoPlay) and horizDistToImpact > (isAggressive and 6.5 or 8.5) and timeLeft < 0.92 then
                 tryArmAbility({ turbo = true, giant = true })
             end
-            if (ConfigState.HGAutoMagnet or ConfigState.HGAutoPlay) and horizDistToImpact > (Config.BODY.kickReach or 8.4) + bigExtra and timeLeft < 0.48 then
+            if (ConfigState.HGAutoMagnet or ConfigState.HGAutoPlay) and horizDistToImpact > (Config.BODY.kickReach or 8.4) + bigExtra and timeLeft < 0.50 then
                 tryArmAbility({ magnet = true })
             end
         end
@@ -11652,6 +11781,7 @@ do
                             hum.Jump = true
                         end
                         if horizDist > 1.2 then
+                            HG.DesiredMoveDir = horizVec.Unit
                             hum:Move(horizVec.Unit, false)
                         end
                         readyForHighDive = (hum.FloorMaterial == Enum.Material.Air and (hrp.Position.Y >= diveTarget.Y - 2.8 - bigExtra or hrp.AssemblyLinearVelocity.Y <= 10)) or (diveTimeLeft <= 0.34)
@@ -11679,29 +11809,55 @@ do
             end
         end
 
-        -- 4. Auto Goalkeeper AI & GOAT AI Positioning
+        -- 4. Best Auto Goalkeeper AI & Auto Play (Balanced / Aggressive / Ronaldo) Angle-Bisector + Intercept Positioning
         if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) and not Game.diving() then
+            local maxDepth = math.max(5.5, (mySide.depth or 14) - 0.6)
+            local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.80)
             local desiredPos
+
             if isIncoming or isPass then
-                local targetPt = (ConfigState.HGAutoPlay and ConfigState.HGAutoPlayStyle == "Brick Wall GK") and impactPos or bestInterceptPos
-                desiredPos = isIncoming and Arena.clamp(mySide, targetPt) or targetPt
-                if isIncoming and targetPt.Y > hrp.Position.Y + 3.2 and (targetPt - hrp.Position).Magnitude < 13 and hum.FloorMaterial ~= Enum.Material.Air then
+                if isIncoming then
+                    local interceptDepth = (bestInterceptPos - mySide.c):Dot(mySide.n)
+                    local useEarlyIntercept = foundIntercept and (interceptDepth >= 1.2 or isRonaldo or isAggressive)
+                    local rawTarget = useEarlyIntercept and bestInterceptPos or goalLineBlockPos
+                    desiredPos = Arena.clamp(mySide, rawTarget)
+                else
+                    desiredPos = bestInterceptPos
+                end
+                if isIncoming and desiredPos.Y > hrp.Position.Y + 2.9 and (desiredPos - hrp.Position).Magnitude < 14 and hum.FloorMaterial ~= Enum.Material.Air then
                     hum.Jump = true
                 end
             else
-                local ballLat = 0
-                if f.p3 then
-                    ballLat = math.clamp((f.p3 - mySide.c):Dot(mySide.r) * 0.45, -mySide.half0 * 0.65, mySide.half0 * 0.65)
+                -- Outgoing ball or opponent possession: cut down shooting angle via goal-to-ball bisector
+                local liveBall = currentBallPos() or f.p3 or (S.A and S.A.mid) or (mySide.c + mySide.n * 24)
+                local toBall = Vector3.new(liveBall.X - mySide.c.X, 0, liveBall.Z - mySide.c.Z)
+                local ballDepth = math.max(7.0, toBall:Dot(mySide.n))
+                local ballLat = toBall:Dot(mySide.r)
+
+                local keeperDepth
+                if isRonaldo then
+                    keeperDepth = math.clamp(maxDepth - 0.3, 8.5, 14.0)
+                elseif isAggressive then
+                    keeperDepth = math.clamp(maxDepth - 0.8, 7.5, 13.0)
+                elseif ConfigState.HGAutoPlay then
+                    keeperDepth = math.clamp(5.2 + ballDepth * 0.08, 5.4, math.min(maxDepth, 9.8))
+                else
+                    -- Pure Auto Goalkeeper AI: tight angle cut-off scaled smoothly by shot distance
+                    keeperDepth = math.clamp(4.2 + ballDepth * 0.075, 4.4, math.min(maxDepth, 8.8))
                 end
-                local depthOff = (ConfigState.HGAutoPlayStyle == "Hyper Aggressive") and 11.5 or 5.5
-                desiredPos = mySide.c + mySide.n * depthOff + mySide.r * ballLat
+
+                local targetLat = math.clamp(ballLat * math.clamp(keeperDepth / ballDepth, 0.28, 0.92), -maxLat, maxLat)
+                desiredPos = Arena.clamp(mySide, mySide.c + mySide.n * keeperDepth + mySide.r * targetLat)
             end
 
             if desiredPos then
                 local moveVec = Vector3.new(desiredPos.X - hrp.Position.X, 0, desiredPos.Z - hrp.Position.Z)
-                if moveVec.Magnitude > 0.8 then
-                    hum:Move(moveVec.Unit, false)
+                if moveVec.Magnitude > 0.55 then
+                    local dir = moveVec.Unit
+                    HG.DesiredMoveDir = dir
+                    hum:Move(dir, false)
                 else
+                    HG.DesiredMoveDir = Vector3.zero
                     hum:Move(Vector3.zero, false)
                 end
             end
@@ -11862,7 +12018,19 @@ do
         end
     end)
 
-    -- Register Heartbeat, RenderStepped, and Restore Cleanup Hook
+    -- Register Heartbeat, RenderStepped, BindToRenderStep AutoMove, and Restore Cleanup Hook
+    local function isManualKeyHeld()
+        if not UserInputService or UserInputService:GetFocusedTextBox() then return false end
+        return UserInputService:IsKeyDown(Enum.KeyCode.W)
+            or UserInputService:IsKeyDown(Enum.KeyCode.A)
+            or UserInputService:IsKeyDown(Enum.KeyCode.S)
+            or UserInputService:IsKeyDown(Enum.KeyCode.D)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Down)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Left)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Right)
+    end
+
     local hbConn = RunService.Heartbeat:Connect(function(dt)
         if HG.Unloaded or State.Unloaded then return end
         if HG.Ready then
@@ -11873,6 +12041,30 @@ do
         if HG.Unloaded or State.Unloaded then return end
         if HG.Ready then
             pcall(stepVisuals)
+        end
+    end)
+    pcall(function()
+        if RunService and RunService.BindToRenderStep then
+            local inputPrio = (Enum.RenderPriority and Enum.RenderPriority.Input and Enum.RenderPriority.Input.Value) or 100
+            RunService:BindToRenderStep("HyperGoal_AutoMove", inputPrio + 15, function()
+                if HG.Unloaded or State.Unloaded or not HG.Ready then return end
+                local M = HG.Modules
+                local Game = M and M.Game
+                if Game and Game.diving and Game.diving() then return end
+                local char = LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not hum then return end
+                local dir = HG.DesiredMoveDir
+                if dir and (ConfigState.HGAutoPlay or not isManualKeyHeld()) then
+                    hum:Move(dir, false)
+                    HG.WasAutoMoving = true
+                elseif HG.WasAutoMoving then
+                    HG.WasAutoMoving = false
+                    if not isManualKeyHeld() then
+                        hum:Move(Vector3.zero, false)
+                    end
+                end
+            end)
         end
     end)
     if State.trackConnection then
@@ -11903,6 +12095,12 @@ do
 
     table.insert(State.cleanupRestoreHooks, function()
         HG.Unloaded = true
+        HG.DesiredMoveDir = nil
+        pcall(function()
+            if RunService and RunService.UnbindFromRenderStep then
+                RunService:UnbindFromRenderStep("HyperGoal_AutoMove")
+            end
+        end)
         local M = HG.Modules
         if HG.OrigHooks.doKickUpval then
             pcall(function()
@@ -12090,19 +12288,19 @@ do
 end
 
 --------------------------------------------------------------------------------
--- TAB 3: AUTOMATION (AUTO PLAY GOAT AI, QUEUE, VOTE, REWARDS, PACKS, CODES)
+-- TAB 3: AUTOMATION (AUTO PLAY, QUEUE, VOTE, REWARDS, PACKS, CODES)
 --------------------------------------------------------------------------------
 do
     -- LEFT SECTION 1: AUTO PLAY
     local apSec = UI.createSectionBox(AutomationTab, "Auto Play", "Left")
-    createToggle(apSec, "Auto Play (FLAWLESS GOAT AI)", false, function(val)
+    createToggle(apSec, "Auto Play", false, function(val)
         ConfigState.HGAutoPlay = val
     end)
     createDropdown(apSec, "AI Style", {
-        "Balanced GOAT",
-        "Hyper Aggressive",
-        "Brick Wall GK",
-    }, "Balanced GOAT", function(opt)
+        "Balanced",
+        "Aggressive",
+        "Ronaldo",
+    }, "Balanced", function(opt)
         ConfigState.HGAutoPlayStyle = opt
     end)
 
@@ -14460,8 +14658,12 @@ end)()
         pcall(function()
             if RunService and RunService.UnbindFromRenderStep then
                 RunService:UnbindFromRenderStep("CoreXYZ_PostCameraSync")
+                RunService:UnbindFromRenderStep("HyperGoal_AutoMove")
             end
         end)
+        if type(State.liveFlowGradients) == "table" then
+            table.clear(State.liveFlowGradients)
+        end
 
         for k, c in pairs(State.connections or {}) do
             if c and type(c.Disconnect) == "function" then
@@ -15167,6 +15369,28 @@ do
                     local isTargetVisible = (not target) or (target.Visible ~= false)
                     if isTargetVisible and (isAlwaysActiveTarget or ConfigState.ShimmerEnabled ~= false) then
                         item.Gradient.Rotation = (item.Offset + animClock * item.Speed) % 360
+                    end
+                end
+            end
+
+            if menuCardOpen and UI.MainWindow and UI.MainWindow.Visible and State.liveFlowGradients then
+                for i = #State.liveFlowGradients, 1, -1 do
+                    local fItem = State.liveFlowGradients[i]
+                    local grad = fItem and fItem.Gradient
+                    if not (grad and grad.Parent) then
+                        table.remove(State.liveFlowGradients, i)
+                    elseif grad.Enabled ~= false then
+                        local flowPhase = animClock * (fItem.Speed or 3.2)
+                        local kps = {}
+                        for k = 0, 6 do
+                            local pos = k / 6
+                            local wave = math.pow(0.5 + 0.5 * math.cos(pos * math.pi * 2 - flowPhase), 1.55)
+                            local r = math.floor(175 + (255 - 175) * wave + 0.5)
+                            local g = math.floor(185 + (255 - 185) * wave + 0.5)
+                            local b = math.floor(202 + (255 - 202) * wave + 0.5)
+                            kps[k + 1] = ColorSequenceKeypoint.new(pos, Color3.fromRGB(r, g, b))
+                        end
+                        grad.Color = ColorSequence.new(kps)
                     end
                 end
             end
