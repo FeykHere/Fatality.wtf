@@ -1059,8 +1059,18 @@ local function __CoreXYZ_RunGateway()
 	rootHolder.BorderSizePixel = 0
 	rootHolder.Parent = screenGui
 
+	local isPC = true
+	pcall(function()
+		local kb = (UserInputService.KeyboardEnabled == true)
+		local touch = (UserInputService.TouchEnabled == true)
+		if touch and not kb then
+			isPC = false
+		end
+	end)
+	local targetLoaderScale = isPC and 1.25 or 0.85
+
 	local mainScale = Instance.new("UIScale")
-	mainScale.Scale = 0.88
+	mainScale.Scale = targetLoaderScale * 0.88
 	mainScale.Parent = rootHolder
 
 	local outerGlow = Instance.new("Frame")
@@ -1710,7 +1720,7 @@ local function __CoreXYZ_RunGateway()
 		local exitTween = TweenService:Create(
 			mainScale,
 			TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.In),
-			{ Scale = 0.86 }
+			{ Scale = targetLoaderScale * 0.86 }
 		)
 		TweenService:Create(
 			rootHolder,
@@ -1850,7 +1860,7 @@ local function __CoreXYZ_RunGateway()
 		TweenService:Create(
 			mainScale,
 			TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-			{ Scale = 1 }
+			{ Scale = targetLoaderScale }
 		):Play()
 		TweenService:Create(
 			rootHolder,

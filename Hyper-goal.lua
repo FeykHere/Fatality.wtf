@@ -1091,15 +1091,16 @@ local function getResponsiveScale()
     if State.customUIScaleOverride then
         return State.customUIScaleOverride
     end
-    local cam = workspace.CurrentCamera
-    if not cam then
-        return 1
+    local kb = false
+    local touch = false
+    pcall(function()
+        kb = (UserInputService.KeyboardEnabled == true)
+        touch = (UserInputService.TouchEnabled == true)
+    end)
+    if touch and not kb then
+        return 0.85
     end
-    local vp = cam.ViewportSize
-    if vp.Y < 430 or vp.X < 680 then
-        return math.clamp(math.min(vp.X / 660, vp.Y / 430), 0.72, 0.95)
-    end
-    return 1
+    return 1.25
 end
 
 do
@@ -2332,7 +2333,7 @@ do
     })
 
     local MainScale = Instance.new("UIScale")
-    MainScale.Scale = 0.88
+    MainScale.Scale = getResponsiveScale()
     MainScale.Parent = MainWindow
 
     local MainParticleCanvas = createParticleCanvas(MainWindow, 12)
@@ -13471,7 +13472,7 @@ end
         UI.MainWindow.BackgroundTransparency = val
     end)
 
-    createSlider(SettingsTab, "UI Scale Override", 0.70, 1.15, 1.00, 0.01, "x", function(val)
+    createSlider(SettingsTab, "UI Scale Override", 0.65, 1.50, (isPCDevice() and 1.25 or 0.85), 0.01, "x", function(val)
         State.customUIScaleOverride = val
         UI.MainScale.Scale = val
     end)

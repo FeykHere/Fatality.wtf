@@ -1096,15 +1096,16 @@ local function getResponsiveScale()
     if State.customUIScaleOverride then
         return State.customUIScaleOverride
     end
-    local cam = workspace.CurrentCamera
-    if not cam then
-        return 1
+    local kb = false
+    local touch = false
+    pcall(function()
+        kb = (UserInputService.KeyboardEnabled == true)
+        touch = (UserInputService.TouchEnabled == true)
+    end)
+    if touch and not kb then
+        return 0.85
     end
-    local vp = cam.ViewportSize
-    if vp.Y < 430 or vp.X < 680 then
-        return math.clamp(math.min(vp.X / 660, vp.Y / 430), 0.72, 0.95)
-    end
-    return 1
+    return 1.25
 end
 
 do
@@ -2138,7 +2139,7 @@ do
     })
 
     local MainScale = Instance.new("UIScale")
-    MainScale.Scale = 0.88
+    MainScale.Scale = getResponsiveScale()
     MainScale.Parent = MainWindow
 
     local MainParticleCanvas = createParticleCanvas(MainWindow, 12)
@@ -19806,7 +19807,7 @@ end)()
         UI.MainWindow.BackgroundTransparency = val
     end)
 
-    createSlider(SettingsTab, "UI Scale Override", 0.70, 1.15, 1.00, 0.01, "x", function(val)
+    createSlider(SettingsTab, "UI Scale Override", 0.65, 1.50, (isPCDevice() and 1.25 or 0.85), 0.01, "x", function(val)
         State.customUIScaleOverride = val
         UI.MainScale.Scale = val
     end)
@@ -21702,8 +21703,21 @@ do
         end
 
         local camVp = camera.ViewportSize
+        local absSize = (UI.ScreenGui and UI.ScreenGui.AbsoluteSize) or camVp
         local rootGuiOffset = (UI.ScreenGui and UI.ScreenGui.AbsolutePosition) or Vector2.zero
-        local vpCenterPos = UDim2.fromOffset(camVp.X * 0.5 - rootGuiOffset.X, camVp.Y * 0.5 - rootGuiOffset.Y)
+        local adjX, adjY = 0, 0
+        if absSize.X > 0 and absSize.Y > 0 and (absSize.X < camVp.X - 2 or absSize.Y < camVp.Y - 2) then
+            local topInset = Vector2.zero
+            pcall(function()
+                local gs = game:GetService("GuiService")
+                if gs then
+                    topInset = gs:GetGuiInset()
+                end
+            end)
+            adjX = math.max(0, topInset.X + rootGuiOffset.X)
+            adjY = math.max(0, topInset.Y + rootGuiOffset.Y)
+        end
+        local vpCenterPos = UDim2.fromOffset(camVp.X * 0.5 - adjX, camVp.Y * 0.5 - adjY)
         if UI.FovCircle and UI.FovCircle.Position ~= vpCenterPos then
             UI.FovCircle.Position = vpCenterPos
         end
