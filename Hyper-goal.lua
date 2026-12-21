@@ -627,6 +627,7 @@ local ConfigState = {
     HGFakeShot = false,
     -- Hyper Goal: Kick
     HGAutoKick = false,
+    HGAutoReboundCombo = false,
     HGAlwaysPerfect = false,
     HGAutoServe = false,
     HGAutoPass = false,
@@ -677,6 +678,9 @@ local ConfigState = {
     HGLandingMarker = false,
     HGLandingColor = Color3.fromRGB(255, 85, 125),
     HGWallZoneEsp = false,
+    HGCustomBallTrail = false,
+    HGBallTrailStyle = "Neon Solid",
+    HGBallTrailColor = Color3.fromRGB(75, 225, 255),
     HGPlayerEsp = false,
     HGPlayerEspColor = Color3.fromRGB(255, 255, 255),
     HGPlayer2DBox = false,
@@ -684,12 +688,10 @@ local ConfigState = {
     HGNoShake = false,
     HGNoGoalFlash = false,
     HGLockLighting = false,
-    -- Hyper Goal: Misc & Cosmetics & Player Data
+    -- Hyper Goal: Misc & Cosmetics & Audio & Player Data
     HGUnlockAll = false,
-    HGOverrideCosmetics = false,
-    HGOverrideBall = "void",
-    HGOverrideEffect = "blackhole",
-    HGOverrideArch = "starfall",
+    HGCustomKickSound = false,
+    HGKickSoundPreset = "Skeet / Gamesense",
     HGEmoteChoice = "wave",
     HGEmoteWalk = false,
     HGEmoteSpam = false,
@@ -9678,6 +9680,15 @@ local HG = {
     WrappedHooks = {},
     OrigOwn = nil,
     OrigEquip = nil,
+    OrigUnlockTitleAttr = nil,
+    LocalEquippedCosmetics = {},
+    LoadedCosmeticsFromDisk = false,
+    LastPatchedProfileTbl = nil,
+    LastGoalScorerUid = nil,
+    LastGoalSideIdx = nil,
+    LastGoalAt = 0,
+    GoalHookedEarly = false,
+    ProfileHookedEarly = false,
     OrigAttrs = nil,
     OrigStats = nil,
     OrigEmoteClips = nil,
@@ -9690,6 +9701,12 @@ local HG = {
     RealBallMarker = nil,
     RealBallHL = nil,
     RealBallBB = nil,
+    BallTrailObj = nil,
+    BallTrailAtt0 = nil,
+    BallTrailAtt1 = nil,
+    BallTrailRoot = nil,
+    BallTrailWasStill = true,
+    SuppressedBallTrails = {},
     BotEspPool = {},
     BoxGui = nil,
     HudGui = nil,
@@ -10204,7 +10221,186 @@ do
         return true
     end
 
-    -- Hooks installation (pressKick, doKickUpval, backend.kick, placeAt, View, Fx, GoalArches, Emotes.stop, Game.on)
+    local UNLOCKED_COSMETICS_FILE = CONFIG_FOLDER .. "/UnlockedHyperGoalCosmetics.json"
+    local UNLOCK_OWN_KINDS = { "ball", "effect", "arch", "ko", "emote", "title" }
+    local UNLOCK_EQUIP_KINDS = {
+        ball = true,
+        effect = true,
+        arch = true,
+        ko = true,
+        cele = true,
+        title = true,
+    }
+
+    local KICK_SOUND_PRESETS = {
+        ["Skeet / Gamesense"] = { id = "rbxassetid://5447626464", vol = 0.85, pitch = 1.0 },
+        ["Neverlose"] = { id = "rbxassetid://8726881116", vol = 0.85, pitch = 1.0 },
+        ["Rust Headshot"] = { id = "rbxassetid://4764109000", vol = 0.90, pitch = 1.0 },
+        ["Bell"] = { id = "rbxassetid://4590657391", vol = 0.85, pitch = 1.05 },
+        ["Bubble Pop"] = { id = "rbxassetid://6534947588", vol = 0.90, pitch = 1.05 },
+        ["Heavy Impact"] = { id = "rbxassetid://9113849492", vol = 0.95, pitch = 1.0 },
+        ["Frost Snap"] = { id = "rbxassetid://9114858583", vol = 0.95, pitch = 1.15 },
+    }
+
+    local function playCustomKickSound(presetName)
+        local preset = KICK_SOUND_PRESETS[presetName or ConfigState.HGKickSoundPreset or "Skeet / Gamesense"] or KICK_SOUND_PRESETS["Skeet / Gamesense"]
+        if not preset then return end
+        pcall(function()
+            local parentSvc = safeGetService("SoundService") or LocalPlayer:FindFirstChildOfClass("PlayerGui") or workspace
+            if not parentSvc then return end
+            local snd = Instance.new("Sound")
+            snd.Name = "CoreXYZ_HGKickSound"
+            snd.SoundId = preset.id
+            snd.Volume = preset.vol or 0.85
+            snd.PlaybackSpeed = preset.pitch or 1.0
+            snd.PlayOnRemove = false
+            snd.Parent = parentSvc
+            snd:Play()
+            task.delay(2.5, function()
+                if snd and snd.Parent then
+                    snd:Destroy()
+                end
+            end)
+        end)
+    end
+    HG.PlayCustomKickSound = playCustomKickSound
+
+    local function loadSavedUnlockedCosmetics()
+        if HG.LoadedCosmeticsFromDisk then
+            return
+        end
+        HG.LoadedCosmeticsFromDisk = true
+        local raw = safeReadFile(UNLOCKED_COSMETICS_FILE)
+        local decoded = safeJsonDecode(raw)
+        if type(decoded) == "table" then
+            for k, v in pairs(decoded) do
+                if UNLOCK_EQUIP_KINDS[k] and type(v) == "string" then
+                    HG.LocalEquippedCosmetics[k] = v
+                end
+            end
+        end
+    end
+
+    local function saveUnlockedCosmetics()
+        local out = {}
+        for k, v in pairs(HG.LocalEquippedCosmetics) do
+            if UNLOCK_EQUIP_KINDS[k] and type(v) == "string" then
+                out[k] = v
+            end
+        end
+        local encoded, okEnc = safeJsonEncode(out)
+        if okEnc and type(encoded) == "string" and encoded ~= "" then
+            safeWriteFile(UNLOCKED_COSMETICS_FILE, encoded)
+        end
+    end
+
+    local function getSavedEquip(kind)
+        local localVal = HG.LocalEquippedCosmetics[kind]
+        if type(localVal) == "string" then
+            return localVal
+        end
+        local d = HG.Modules.State and HG.Modules.State.d
+        if d and type(d.equip) == "table" and type(d.equip[kind]) == "string" then
+            return d.equip[kind]
+        end
+        return nil
+    end
+
+    local function cloneOwnMap(srcOwn)
+        local out = {}
+        if type(srcOwn) == "table" then
+            for k, tbl in pairs(srcOwn) do
+                if type(tbl) == "table" then
+                    out[k] = table.clone(tbl)
+                end
+            end
+        end
+        return out
+    end
+
+    local function applyLocalVisualEquipsNow()
+        local M = HG.Modules
+        local d = M.State and M.State.d
+        if not ConfigState.HGUnlockAll then
+            if HG.OrigUnlockTitleAttr ~= nil and not ConfigState.HGDataTitleToggle then
+                LocalPlayer:SetAttribute("Title", HG.OrigUnlockTitleAttr)
+                HG.OrigUnlockTitleAttr = nil
+            end
+        elseif d and type(d.equip) == "table" then
+            if not ConfigState.HGDataTitleToggle then
+                if HG.OrigUnlockTitleAttr == nil then
+                    HG.OrigUnlockTitleAttr = LocalPlayer:GetAttribute("Title") or "none"
+                end
+                local tVal = getSavedEquip("title")
+                if type(tVal) == "string" and tVal ~= "" then
+                    LocalPlayer:SetAttribute("Title", tVal)
+                end
+            end
+        end
+        if M.ArenaView and M.ArenaView.goal and M.GoalArches and M.GoalArches.mount and M.Game and M.Game.S and M.Game.S.mySide then
+            local okG, gObj = pcall(M.ArenaView.goal, M.Game.S.mySide)
+            if okG and gObj then
+                local wantedArch
+                if ConfigState.HGUnlockAll then
+                    wantedArch = getSavedEquip("arch") or (d and d.equip and d.equip.arch) or "classic"
+                else
+                    wantedArch = (HG.OrigEquip and HG.OrigEquip.arch) or (d and d.equip and d.equip.arch) or "classic"
+                end
+                pcall(M.GoalArches.mount, gObj, wantedArch)
+            end
+        end
+    end
+
+    local function patchProfileForUnlockAll(d)
+        local M = HG.Modules
+        if type(d) ~= "table" or not M.Catalog then
+            return
+        end
+        if d ~= HG.LastPatchedProfileTbl then
+            if type(d.own) == "table" then
+                HG.OrigOwn = cloneOwnMap(d.own)
+            end
+            if type(d.equip) == "table" then
+                HG.OrigEquip = table.clone(d.equip)
+            end
+            HG.LastPatchedProfileTbl = d
+        end
+        if type(d.own) == "table" then
+            for _, kind in ipairs(UNLOCK_OWN_KINDS) do
+                d.own[kind] = d.own[kind] or {}
+                for _, item in ipairs(M.Catalog.list(kind)) do
+                    if item and item.id and item.id ~= "" then
+                        d.own[kind][item.id] = true
+                    end
+                end
+            end
+        end
+        if type(d.equip) == "table" then
+            for kind, _ in pairs(UNLOCK_EQUIP_KINDS) do
+                local savedVal = HG.LocalEquippedCosmetics[kind]
+                if type(savedVal) == "string" then
+                    d.equip[kind] = savedVal
+                end
+            end
+        end
+    end
+
+    local function isGoalScoredByLocal(sideObj)
+        if HG.LastGoalScorerUid ~= nil and (os.clock() - (HG.LastGoalAt or 0)) < 0.8 then
+            return HG.LastGoalScorerUid == LocalPlayer.UserId
+        end
+        local Game = HG.Modules.Game
+        local S = Game and Game.S
+        if S and S.fi and S.fi.by == LocalPlayer.UserId then
+            local mySideObj = (S.A and S.A.sides and S.mySide) and S.A.sides[S.mySide] or nil
+            if not (mySideObj and sideObj and sideObj.c and mySideObj.c == sideObj.c) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Hooks installation (pressKick, doKickUpval, backend.kick, placeAt, myBall, Play.equip, Net.call, Fx, GoalArches, Emotes.stop, Game.on, State.on)
     local function installGameHooks()
         local M = HG.Modules
         local Game = M.Game
@@ -10330,16 +10526,81 @@ do
         end
 
         if Game.myBall and Game.myBall ~= HG.WrappedHooks.myBall then
-            HG.OrigHooks.myBall = Game.myBall
+            HG.OrigHooks.myBall = HG.OrigHooks.myBall or Game.myBall
             local origMyBall = Game.myBall
             local wrapped = function(...)
-                if not HG.Unloaded and ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideBall then
-                    return ConfigState.HGOverrideBall
+                if not HG.Unloaded and ConfigState.HGUnlockAll then
+                    local bId = getSavedEquip("ball")
+                    if type(bId) == "string" and bId ~= "" then
+                        return bId
+                    end
                 end
                 return origMyBall(...)
             end
             HG.WrappedHooks.myBall = wrapped
             Game.myBall = wrapped
+        end
+
+        if M.Play and M.Play.equip and M.Play.equip ~= HG.WrappedHooks.playEquip then
+            HG.OrigHooks.playEquip = HG.OrigHooks.playEquip or M.Play.equip
+            local origPlayEquip = M.Play.equip
+            local wrapped = function(kind, id, ...)
+                if not HG.Unloaded and ConfigState.HGUnlockAll and UNLOCK_EQUIP_KINDS[kind] and type(id) == "string" and M.State and M.State.d then
+                    local d = M.State.d
+                    if not HG.OrigOwn and type(d.own) == "table" then
+                        HG.OrigOwn = cloneOwnMap(d.own)
+                    end
+                    if not HG.OrigEquip and type(d.equip) == "table" then
+                        HG.OrigEquip = table.clone(d.equip)
+                    end
+                    HG.LocalEquippedCosmetics[kind] = id
+                    saveUnlockedCosmetics()
+                    if type(d.equip) == "table" then
+                        d.equip[kind] = id
+                    end
+                    local checkKind = (kind == "cele") and "emote" or kind
+                    local isReallyOwned = (id == "") or (HG.OrigOwn and HG.OrigOwn[checkKind] and HG.OrigOwn[checkKind][id] == true)
+                    if isReallyOwned then
+                        local res = origPlayEquip(kind, id, ...)
+                        if type(d.equip) == "table" then
+                            d.equip[kind] = id
+                        end
+                        applyLocalVisualEquipsNow()
+                        return res
+                    else
+                        pcall(M.State.fire, "profile", d, d)
+                        applyLocalVisualEquipsNow()
+                        return
+                    end
+                end
+                return origPlayEquip(kind, id, ...)
+            end
+            HG.WrappedHooks.playEquip = wrapped
+            M.Play.equip = wrapped
+        end
+
+        if M.Net and M.Net.call and M.Net.call ~= HG.WrappedHooks.netCall then
+            HG.OrigHooks.netCall = HG.OrigHooks.netCall or M.Net.call
+            local origNetCall = M.Net.call
+            local wrapped = function(name, a1, a2, ...)
+                if name == "Equip" and not HG.Unloaded and ConfigState.HGUnlockAll and UNLOCK_EQUIP_KINDS[a1] and type(a2) == "string" then
+                    HG.LocalEquippedCosmetics[a1] = a2
+                    saveUnlockedCosmetics()
+                    local checkKind = (a1 == "cele") and "emote" or a1
+                    local isReallyOwned = (a2 == "") or (HG.OrigOwn and HG.OrigOwn[checkKind] and HG.OrigOwn[checkKind][a2] == true)
+                    local ok = isReallyOwned and origNetCall(name, a1, a2, ...) or false
+                    local d = M.State and M.State.d
+                    if d and type(d.equip) == "table" then
+                        d.equip[a1] = a2
+                        pcall(M.State.fire, "profile", d, d)
+                    end
+                    applyLocalVisualEquipsNow()
+                    return true
+                end
+                return origNetCall(name, a1, a2, ...)
+            end
+            HG.WrappedHooks.netCall = wrapped
+            M.Net.call = wrapped
         end
 
         if M.Fx then
@@ -10367,6 +10628,18 @@ do
                 HG.WrappedHooks.fxPunch = wrapped
                 M.Fx.punch = wrapped
             end
+            if M.Fx.kick and M.Fx.kick ~= HG.WrappedHooks.fxKick then
+                HG.OrigHooks.fxKick = HG.OrigHooks.fxKick or M.Fx.kick
+                local origFxKick = M.Fx.kick
+                local wrapped = function(pos, q, air, isMine, speed, dir, skin, ...)
+                    if not HG.Unloaded and ConfigState.HGCustomKickSound and isMine == true then
+                        playCustomKickSound(ConfigState.HGKickSoundPreset)
+                    end
+                    return origFxKick(pos, q, air, isMine, speed, dir, skin, ...)
+                end
+                HG.WrappedHooks.fxKick = wrapped
+                M.Fx.kick = wrapped
+            end
             if M.Fx.goal and M.Fx.goal ~= HG.WrappedHooks.fxGoal then
                 HG.OrigHooks.fxGoal = HG.OrigHooks.fxGoal or M.Fx.goal
                 local origGoal = M.Fx.goal
@@ -10374,8 +10647,11 @@ do
                     if not HG.Unloaded and ConfigState.HGNoGoalFlash then
                         return
                     end
-                    if not HG.Unloaded and ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideEffect and (isLocal or sideObj) then
-                        fxId = ConfigState.HGOverrideEffect
+                    if not HG.Unloaded and ConfigState.HGUnlockAll and isGoalScoredByLocal(sideObj) then
+                        local myEff = getSavedEquip("effect")
+                        if type(myEff) == "string" and myEff ~= "" then
+                            fxId = myEff
+                        end
                     end
                     return origGoal(sideObj, fxId, col, a4, isLocal, a6, a7, ...)
                 end
@@ -10385,11 +10661,24 @@ do
             if M.Fx.knockout and M.Fx.knockout ~= HG.WrappedHooks.fxKnockout then
                 HG.OrigHooks.fxKnockout = HG.OrigHooks.fxKnockout or M.Fx.knockout
                 local origKo = M.Fx.knockout
-                local wrapped = function(...)
+                local wrapped = function(charModel, koId, sideObj, isVictimLocal, ...)
                     if not HG.Unloaded and ConfigState.HGNoGoalFlash then
                         return
                     end
-                    return origKo(...)
+                    if not HG.Unloaded and ConfigState.HGUnlockAll and charModel ~= LocalPlayer.Character and isGoalScoredByLocal(sideObj) then
+                        local myKo = getSavedEquip("ko")
+                        if (type(myKo) ~= "string" or myKo == "") and M.Catalog and M.Catalog.get then
+                            local myEff = getSavedEquip("effect")
+                            local effDef = (type(myEff) == "string" and myEff ~= "") and M.Catalog.get("effect", myEff) or nil
+                            if effDef and type(effDef.ko) == "string" and effDef.ko ~= "" then
+                                myKo = effDef.ko
+                            end
+                        end
+                        if type(myKo) == "string" and myKo ~= "" then
+                            koId = myKo
+                        end
+                    end
+                    return origKo(charModel, koId, sideObj, isVictimLocal, ...)
                 end
                 HG.WrappedHooks.fxKnockout = wrapped
                 M.Fx.knockout = wrapped
@@ -10400,10 +10689,17 @@ do
             HG.OrigHooks.archMount = HG.OrigHooks.archMount or M.GoalArches.mount
             local origMount = M.GoalArches.mount
             local wrapped = function(goalObj, archId, ...)
-                if not HG.Unloaded and ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideArch and M.ArenaView and M.ArenaView.goal and Game.S and Game.S.mySide then
-                    local okG, myG = pcall(M.ArenaView.goal, Game.S.mySide)
-                    if okG and myG == goalObj then
-                        archId = ConfigState.HGOverrideArch
+                if not HG.Unloaded and ConfigState.HGUnlockAll then
+                    local isMyGoal = (type(goalObj) == "table" and goalObj.mine == true)
+                    if not isMyGoal and M.ArenaView and M.ArenaView.goal and Game.S and Game.S.mySide then
+                        local okG, myG = pcall(M.ArenaView.goal, Game.S.mySide)
+                        isMyGoal = (okG and myG == goalObj)
+                    end
+                    if isMyGoal then
+                        local myArch = getSavedEquip("arch")
+                        if type(myArch) == "string" and myArch ~= "" then
+                            archId = myArch
+                        end
                     end
                 end
                 return origMount(goalObj, archId, ...)
@@ -10428,7 +10724,64 @@ do
             M.Emotes.stop = wrapped
         end
 
-        -- Channel-safe native Game.on listeners for Walls, Abilities, Gloves & Goals
+        -- Early State.on("profile") listener prepended at index 1 so server profile syncs never revert unlocked inventory items
+        if not HG.ProfileHookedEarly and M.State and type(M.State.on) == "function" then
+            HG.ProfileHookedEarly = true
+            local earlyProfileFn = function(newD)
+                if HG.Unloaded then return end
+                if ConfigState.HGUnlockAll and type(newD) == "table" then
+                    patchProfileForUnlockAll(newD)
+                    applyLocalVisualEquipsNow()
+                elseif not ConfigState.HGUnlockAll and type(newD) == "table" then
+                    HG.LastPatchedProfileTbl = nil
+                end
+            end
+            HG.EarlyProfileFn = earlyProfileFn
+            local prepended = false
+            pcall(function()
+                local getupv = (type(debug) == "table" and debug.getupvalue) or getupvalue
+                if type(getupv) == "function" then
+                    local _, listenersTbl = getupv(M.State.on, 1)
+                    if type(listenersTbl) == "table" then
+                        listenersTbl["profile"] = listenersTbl["profile"] or {}
+                        table.insert(listenersTbl["profile"], 1, earlyProfileFn)
+                        prepended = true
+                    end
+                end
+            end)
+            if not prepended then
+                M.State.on("profile", earlyProfileFn)
+            end
+        end
+
+        -- Channel-safe native Game.on listeners for Walls, Abilities & Goals (prepends early goal tracker at index 1 so Fx.goal knows exact scorerUid)
+        if not HG.GoalHookedEarly and type(Game.on) == "function" then
+            HG.GoalHookedEarly = true
+            local earlyGoalFn = function(sideIdx, scorerUid)
+                if HG.Unloaded then return end
+                HG.LastGoalSideIdx = sideIdx
+                HG.LastGoalScorerUid = scorerUid
+                HG.LastGoalAt = os.clock()
+                table.clear(HG.ActiveWalls)
+            end
+            HG.EarlyGoalFn = earlyGoalFn
+            local prepended = false
+            pcall(function()
+                local getupv = (type(debug) == "table" and debug.getupvalue) or getupvalue
+                if type(getupv) == "function" then
+                    local _, listenersTbl = getupv(Game.on, 1)
+                    if type(listenersTbl) == "table" then
+                        listenersTbl["goal"] = listenersTbl["goal"] or {}
+                        table.insert(listenersTbl["goal"], 1, earlyGoalFn)
+                        prepended = true
+                    end
+                end
+            end)
+            if not prepended then
+                Game.on("goal", earlyGoalFn)
+            end
+        end
+
         if not HG.GameOnRegistered and type(Game.on) == "function" then
             HG.GameOnRegistered = true
             Game.on("wall", function(sideIdx, on, dur)
@@ -10455,10 +10808,6 @@ do
                         }
                     end
                 end
-            end)
-            Game.on("goal", function()
-                if HG.Unloaded then return end
-                table.clear(HG.ActiveWalls)
             end)
         end
     end
@@ -10559,59 +10908,35 @@ do
         end)
     end
 
-    -- Cosmetics Unlock All & Override Sync
+    -- Cosmetics Unlock All (True Saved Inventory Unlock + Local-Only Visuals)
     local function syncCosmetics()
         local M = HG.Modules
         if not (M.State and M.State.d and M.Catalog) then return end
         local d = M.State.d
 
         if ConfigState.HGUnlockAll then
+            loadSavedUnlockedCosmetics()
             if not HG.OrigOwn and type(d.own) == "table" then
-                HG.OrigOwn = {}
-                for k, tbl in pairs(d.own) do
-                    if type(tbl) == "table" then
-                        HG.OrigOwn[k] = table.clone(tbl)
-                    end
-                end
+                HG.OrigOwn = cloneOwnMap(d.own)
             end
-            if type(d.own) == "table" then
-                for _, kind in ipairs({ "ball", "effect", "arch", "ko", "emote", "title" }) do
-                    d.own[kind] = d.own[kind] or {}
-                    for _, item in ipairs(M.Catalog.list(kind)) do
-                        if item and item.id then
-                            d.own[kind][item.id] = true
-                        end
-                    end
-                end
-                pcall(M.State.fire, "profile", d, d)
-            end
-        elseif HG.OrigOwn then
-            d.own = HG.OrigOwn
-            HG.OrigOwn = nil
-            pcall(M.State.fire, "profile", d, d)
-        end
-
-        if ConfigState.HGOverrideCosmetics then
             if not HG.OrigEquip and type(d.equip) == "table" then
                 HG.OrigEquip = table.clone(d.equip)
             end
-            if type(d.equip) == "table" then
-                d.equip.ball = ConfigState.HGOverrideBall or d.equip.ball
-                d.equip.effect = ConfigState.HGOverrideEffect or d.equip.effect
-                d.equip.arch = ConfigState.HGOverrideArch or d.equip.arch
-                pcall(M.State.fire, "profile", d, d)
-            end
-        elseif HG.OrigEquip then
-            d.equip = HG.OrigEquip
-            HG.OrigEquip = nil
+            patchProfileForUnlockAll(d)
+            applyLocalVisualEquipsNow()
             pcall(M.State.fire, "profile", d, d)
-        end
-        if M.ArenaView and M.ArenaView.goal and M.GoalArches and M.GoalArches.mount and M.Game and M.Game.S and M.Game.S.mySide then
-            local okG, gObj = pcall(M.ArenaView.goal, M.Game.S.mySide)
-            if okG and gObj then
-                local wantedArch = (ConfigState.HGOverrideCosmetics and ConfigState.HGOverrideArch) or (d.equip and d.equip.arch) or "classic"
-                pcall(M.GoalArches.mount, gObj, wantedArch)
+        else
+            HG.LastPatchedProfileTbl = nil
+            if HG.OrigOwn then
+                d.own = HG.OrigOwn
+                HG.OrigOwn = nil
             end
+            if HG.OrigEquip then
+                d.equip = HG.OrigEquip
+                HG.OrigEquip = nil
+            end
+            applyLocalVisualEquipsNow()
+            pcall(M.State.fire, "profile", d, d)
         end
     end
 
@@ -10658,6 +10983,8 @@ do
 
         if ConfigState.HGDataTitleToggle then
             LocalPlayer:SetAttribute("Title", ConfigState.HGDataTitleVal or "r_legend")
+        elseif ConfigState.HGUnlockAll then
+            applyLocalVisualEquipsNow()
         else
             LocalPlayer:SetAttribute("Title", HG.OrigAttrs.Title)
         end
@@ -10944,10 +11271,34 @@ do
         return sg
     end
 
+    local function cleanupCustomBallTrail()
+        if HG.BallTrailObj and HG.BallTrailObj.Parent then
+            pcall(function() HG.BallTrailObj:Destroy() end)
+        end
+        if HG.BallTrailAtt0 and HG.BallTrailAtt0.Parent then
+            pcall(function() HG.BallTrailAtt0:Destroy() end)
+        end
+        if HG.BallTrailAtt1 and HG.BallTrailAtt1.Parent then
+            pcall(function() HG.BallTrailAtt1:Destroy() end)
+        end
+        HG.BallTrailObj = nil
+        HG.BallTrailAtt0 = nil
+        HG.BallTrailAtt1 = nil
+        HG.BallTrailRoot = nil
+        HG.BallTrailWasStill = true
+        for tr, _ in pairs(HG.SuppressedBallTrails) do
+            if tr and tr.Parent then
+                pcall(function() tr.Enabled = true end)
+            end
+        end
+        table.clear(HG.SuppressedBallTrails)
+    end
+
     local function clearVisuals()
         if HG.RealBallMarker then HG.RealBallMarker.Transparency = 1 end
         if HG.RealBallHL then HG.RealBallHL.Enabled = false end
         if HG.RealBallBB then HG.RealBallBB.Enabled = false end
+        cleanupCustomBallTrail()
         for _, seg in ipairs(HG.TrajParts) do
             if seg and seg.Parent then seg.Transparency = 1 end
         end
@@ -11083,6 +11434,151 @@ do
             HG.RealBallMarker.Transparency = 1
             if HG.RealBallHL then HG.RealBallHL.Enabled = false end
             if HG.RealBallBB then HG.RealBallBB.Enabled = false end
+        end
+
+        -- 1b. Custom Ball Trail (attached cleanly to active BallView.root())
+        local ballRoot = M.BallView and M.BallView.root and M.BallView.root()
+        if ConfigState.HGCustomBallTrail and ballRoot and ballRoot.Parent and f then
+            local ballR = ((M.Config.BALL.vr or M.Config.BALL.r or 1.8) * (Game.big and Game.big() or 1)) * 0.92
+            local ballModel = ballRoot.Parent
+            if ballModel then
+                for _, desc in ipairs(ballModel:GetDescendants()) do
+                    if desc:IsA("Trail") and desc.Name ~= "CoreHG_CustomBallTrail" then
+                        HG.SuppressedBallTrails[desc] = true
+                        if desc.Enabled then desc.Enabled = false end
+                    end
+                end
+            end
+            if HG.BallTrailRoot ~= ballRoot or not (HG.BallTrailObj and HG.BallTrailObj.Parent == ballRoot) then
+                if HG.BallTrailObj and HG.BallTrailObj.Parent then HG.BallTrailObj:Destroy() end
+                if HG.BallTrailAtt0 and HG.BallTrailAtt0.Parent then HG.BallTrailAtt0:Destroy() end
+                if HG.BallTrailAtt1 and HG.BallTrailAtt1.Parent then HG.BallTrailAtt1:Destroy() end
+                local a0 = Instance.new("Attachment")
+                a0.Name = "CoreHG_TrailAtt0"
+                a0.Position = Vector3.new(0, ballR, 0)
+                a0.Parent = ballRoot
+                local a1 = Instance.new("Attachment")
+                a1.Name = "CoreHG_TrailAtt1"
+                a1.Position = Vector3.new(0, -ballR, 0)
+                a1.Parent = ballRoot
+                local tr = Instance.new("Trail")
+                tr.Name = "CoreHG_CustomBallTrail"
+                tr.Attachment0 = a0
+                tr.Attachment1 = a1
+                tr.FaceCamera = true
+                tr.LightInfluence = 0.05
+                tr.MinLength = 0.15
+                tr.TextureMode = Enum.TextureMode.Stretch
+                tr.Parent = ballRoot
+                HG.BallTrailAtt0 = a0
+                HG.BallTrailAtt1 = a1
+                HG.BallTrailObj = tr
+                HG.BallTrailRoot = ballRoot
+                HG.BallTrailWasStill = true
+            else
+                HG.BallTrailAtt0.Position = Vector3.new(0, ballR, 0)
+                HG.BallTrailAtt1.Position = Vector3.new(0, -ballR, 0)
+            end
+
+            local tr = HG.BallTrailObj
+            local baseCol = ConfigState.HGBallTrailColor or Color3.fromRGB(75, 225, 255)
+            local style = ConfigState.HGBallTrailStyle or "Neon Solid"
+            if style == "Rainbow Flow" then
+                local h = (os.clock() * 0.55) % 1
+                local c1 = hsvToColor3(h, 0.92, 1)
+                local c2 = hsvToColor3((h + 0.33) % 1, 0.92, 1)
+                local c3 = hsvToColor3((h + 0.66) % 1, 0.92, 1)
+                tr.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, c1),
+                    ColorSequenceKeypoint.new(0.5, c2),
+                    ColorSequenceKeypoint.new(1, c3),
+                })
+                tr.LightEmission = 0.9
+                tr.Lifetime = 0.45
+                tr.WidthScale = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1.0),
+                    NumberSequenceKeypoint.new(0.65, 0.65),
+                    NumberSequenceKeypoint.new(1, 0.05),
+                })
+                tr.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.08),
+                    NumberSequenceKeypoint.new(1, 1.0),
+                })
+            elseif style == "Gradient Fade" then
+                tr.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, baseCol:Lerp(Color3.new(1, 1, 1), 0.35)),
+                    ColorSequenceKeypoint.new(0.5, baseCol),
+                    ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 22, 34)),
+                })
+                tr.LightEmission = 0.72
+                tr.Lifetime = 0.48
+                tr.WidthScale = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1.0),
+                    NumberSequenceKeypoint.new(1, 0.08),
+                })
+                tr.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.05),
+                    NumberSequenceKeypoint.new(0.6, 0.35),
+                    NumberSequenceKeypoint.new(1, 1.0),
+                })
+            elseif style == "Lightning Pulse" then
+                local pulseW = 0.65 + 0.35 * math.abs(math.sin(os.clock() * 14))
+                tr.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                    ColorSequenceKeypoint.new(0.28, baseCol),
+                    ColorSequenceKeypoint.new(1, baseCol),
+                })
+                tr.LightEmission = 1.0
+                tr.Lifetime = 0.28
+                tr.WidthScale = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, pulseW),
+                    NumberSequenceKeypoint.new(0.35, 0.35),
+                    NumberSequenceKeypoint.new(0.6, 0.85),
+                    NumberSequenceKeypoint.new(1, 0.02),
+                })
+                tr.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.0),
+                    NumberSequenceKeypoint.new(1, 1.0),
+                })
+            elseif style == "Starlight Ribbon" then
+                tr.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                    ColorSequenceKeypoint.new(0.35, baseCol:Lerp(Color3.new(1, 1, 1), 0.3)),
+                    ColorSequenceKeypoint.new(1, baseCol),
+                })
+                tr.LightEmission = 0.95
+                tr.Lifetime = 0.62
+                tr.WidthScale = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1.15),
+                    NumberSequenceKeypoint.new(0.5, 0.72),
+                    NumberSequenceKeypoint.new(1, 0.04),
+                })
+                tr.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.06),
+                    NumberSequenceKeypoint.new(0.7, 0.42),
+                    NumberSequenceKeypoint.new(1, 1.0),
+                })
+            else
+                tr.Color = ColorSequence.new(baseCol)
+                tr.LightEmission = 0.85
+                tr.Lifetime = 0.36
+                tr.WidthScale = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1.0),
+                    NumberSequenceKeypoint.new(1, 0.12),
+                })
+                tr.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.08),
+                    NumberSequenceKeypoint.new(1, 1.0),
+                })
+            end
+            local shouldEnable = (not f.still)
+            if shouldEnable and HG.BallTrailWasStill then
+                pcall(function() tr:Clear() end)
+            end
+            HG.BallTrailWasStill = not shouldEnable
+            tr.Enabled = shouldEnable
+        elseif HG.BallTrailObj or next(HG.SuppressedBallTrails) ~= nil then
+            cleanupCustomBallTrail()
         end
 
         -- 2. 3D Curve Trajectory
@@ -11497,6 +11993,19 @@ do
         local mySide = S.A.sides[S.mySide]
         if not mySide then return end
 
+        if ConfigState.HGUnlockAll and M.ArenaView and M.ArenaView.goal and M.GoalArches and M.GoalArches.mount then
+            local archKey = tostring(S.mySide) .. ":" .. tostring(getSavedEquip("arch") or "")
+            if HG.LastSyncedArchKey ~= archKey then
+                local okG, gObj = pcall(M.ArenaView.goal, S.mySide)
+                if okG and gObj then
+                    HG.LastSyncedArchKey = archKey
+                    applyLocalVisualEquipsNow()
+                end
+            end
+        else
+            HG.LastSyncedArchKey = nil
+        end
+
         local f = S.f
         local tau = f and (now - (S.t0 or 0)) * (S.rate or 1) or 0
         local pingSec = getPingSeconds()
@@ -11628,6 +12137,7 @@ do
             local samples = 24
             local foundDive = false
             local reachPad = (isRonaldo or isAggressive) and (Config.BODY.kickPerfectD + 1.2 + bigExtra) or (Config.BODY.kickPerfectD + bigExtra)
+            local groundRootY = mySide.c.Y + 3.0
             for i = 1, samples do
                 local tSample = tau + tauRem * (i / samples)
                 local pt = Path.at(f, tSample)
@@ -11645,7 +12155,9 @@ do
                         bestPlaneScore = planeDiff
                         goalLineBlockPos = pt
                     end
-                    if not foundDive and horizD <= 38 and depthInBox <= 13 then
+                    -- If ball is currently popped (after a touch/dive rebound), skip early ascending samples during the 0.22s touch-immunity window
+                    local popReadySample = (f.law ~= "pop") or (tSample >= 0.24 and (pt.Y <= groundRootY + 7.5 or i >= math.floor(samples * 0.55)))
+                    if not foundDive and popReadySample and horizD <= 38 and depthInBox <= 13 then
                         diveTarget = pt
                         diveTau = tSample
                         foundDive = true
@@ -11654,8 +12166,27 @@ do
             end
         end
 
+        -- Auto Rebound Combo Gate (only active when BOTH Auto Kick + Auto Dive are active; chains max dive rebounds allowed before finishing kick!)
+        local autoKickActive = (ConfigState.HGAutoKick or ConfigState.HGAutoPlay)
+        local autoDiveActive = (ConfigState.HGAutoDive or ConfigState.HGAutoPlay)
+        local wantReboundDive = false
+        if ConfigState.HGAutoReboundCombo and autoKickActive and autoDiveActive and isIncoming and not f.still and not glovesArmed then
+            local usedTouches = tonumber(S.used) or 0
+            local maxTouches = tonumber(S.max) or 0
+            local hasTouchRemaining = (maxTouches > 0) and (usedTouches < maxTouches)
+            local diveCdLeft = math.max(0, (Game.cool and Game.cool.dive or 0) - now)
+            local horizToDive = Vector3.new(diveTarget.X - hrp.Position.X, 0, diveTarget.Z - hrp.Position.Z).Magnitude
+            if hasTouchRemaining and horizToDive <= 38 then
+                local divingActive = (Game.diving and Game.diving()) == true
+                local diveReadyInTime = divingActive or (diveCdLeft <= 0.01) or (diveCdLeft <= math.max(0.01, timeLeft - 0.16))
+                if diveReadyInTime then
+                    wantReboundDive = true
+                end
+            end
+        end
+
         -- 1. Auto Kick / Always Perfect Timing (32-step dense scan + peak refinement + native perfectE timing)
-        if (ConfigState.HGAutoKick or ConfigState.HGAutoPlay) and canKickNow and (isIncoming or isPass) and now >= (Game.cool and Game.cool.kick or 0) and not Game.swinging() then
+        if autoKickActive and not wantReboundDive and canKickNow and (isIncoming or isPass) and now >= (Game.cool and Game.cool.kick or 0) and not Game.swinging() then
             -- Pre-jump cleanly when incoming ball arrives high inside horizontal reach
             local horizToBest = Vector3.new(bestInterceptPos.X - hrp.Position.X, 0, bestInterceptPos.Z - hrp.Position.Z).Magnitude
             if bestInterceptPos.Y > hrp.Position.Y + 3.0 and bestInterceptTime <= 0.44 and bestInterceptTime >= 0.05 and horizToBest <= 17 and hum.FloorMaterial ~= Enum.Material.Air then
@@ -11767,23 +12298,22 @@ do
             end
         end
 
-        -- 3. Auto Dive (Game.diveTo up to 75 studs/s + Automatic Jump-Then-Dive for Higher Shots + Kick-Priority Guard)
-        if (ConfigState.HGAutoDive or ConfigState.HGAutoPlay) and isIncoming and now >= (Game.cool and Game.cool.dive or 0) and not Game.diving() then
-            local reactDelay = ConfigState.HGAutoPlay and 0.01 or (tonumber(ConfigState.HGDiveReaction) or 0.04)
+        -- 3. Auto Dive (Game.diveTo up to 75 studs/s + Jump-Then-Dive + Rebound Combo priority)
+        if autoDiveActive and isIncoming and now >= (Game.cool and Game.cool.dive or 0) and not Game.diving() then
+            local reactDelay = (ConfigState.HGAutoPlay or wantReboundDive) and 0.01 or (tonumber(ConfigState.HGDiveReaction) or 0.04)
             local seenAt = HG.ShotSeenAt[S.seq] or now
-            if now - seenAt >= reactDelay then
+            if now - seenAt >= reactDelay and (f.law ~= "pop" or tau >= 0.16) then
                 local divePingLead = (ConfigState.HGDivePingComp or ConfigState.HGAutoPlay) and math.min(pingSec * 0.45, 0.08) or 0
                 local diveTimeLeft = math.max(0, ((diveTau - tau) / rate) - divePingLead)
                 local horizVec = Vector3.new(diveTarget.X - hrp.Position.X, 0, diveTarget.Z - hrp.Position.Z)
                 local horizDist = horizVec.Magnitude
                 local kickOnCooldown = now < (Game.cool and Game.cool.kick or 0)
-                local autoKickActive = (ConfigState.HGAutoKick or ConfigState.HGAutoPlay)
                 local kickReachD = (Config.BODY.kickReach or 8.4) + bigExtra
                 local kickPerfD = (Config.BODY.kickPerfectD or 6.5) + bigExtra
-                local canWalkToKick = autoKickActive and not kickOnCooldown and horizDist <= (kickPerfD + diveTimeLeft * walkSpeed * 0.82) and (diveTarget.Y - hrp.Position.Y) <= 8.5
+                local canWalkToKick = (not wantReboundDive) and autoKickActive and not kickOnCooldown and horizDist <= (kickPerfD + diveTimeLeft * walkSpeed * 0.82) and (diveTarget.Y - hrp.Position.Y) <= 8.5
                 local outOfKickReach = horizDist > kickReachD
                 local highForGroundKick = (diveTarget.Y - hrp.Position.Y) > 9.0
-                local needDive = (not canWalkToKick) and (outOfKickReach or kickOnCooldown or not autoKickActive or highForGroundKick)
+                local needDive = wantReboundDive or ((not canWalkToKick) and (outOfKickReach or kickOnCooldown or not autoKickActive or highForGroundKick))
                 if not needDive and diveTimeLeft <= 0.30 and outOfKickReach then
                     needDive = true
                 end
@@ -11827,13 +12357,15 @@ do
         end
 
         -- 4. Best Auto Goalkeeper AI & Auto Play (Balanced / Aggressive / Ronaldo) Angle-Bisector + Intercept Positioning
-        if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) and not Game.diving() then
+        if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive) and not Game.diving() then
             local maxDepth = math.max(5.5, (mySide.depth or 14) - 0.6)
             local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.80)
             local desiredPos
 
             if isIncoming or isPass then
-                if isIncoming then
+                if wantReboundDive and f.law == "pop" then
+                    desiredPos = Arena.clamp(mySide, diveTarget)
+                elseif isIncoming then
                     local interceptDepth = (bestInterceptPos - mySide.c):Dot(mySide.n)
                     local useEarlyIntercept = foundIntercept and (interceptDepth >= 1.2 or isRonaldo or isAggressive)
                     local rawTarget = useEarlyIntercept and bestInterceptPos or goalLineBlockPos
@@ -12018,11 +12550,12 @@ do
 
     -- Start Module Initialization & Connections
     task.spawn(function()
+        loadSavedUnlockedCosmetics()
         for _ = 1, 20 do
             if HG.Unloaded then return end
             if initHyperGoalModules() then
                 installGameHooks()
-                if ConfigState.HGUnlockAll or ConfigState.HGOverrideCosmetics then
+                if ConfigState.HGUnlockAll then
                     syncCosmetics()
                 end
                 if ConfigState.HGEmoteWalk then
@@ -12147,8 +12680,15 @@ do
         if M.Fx then
             if HG.OrigHooks.fxShake then M.Fx.shake = HG.OrigHooks.fxShake end
             if HG.OrigHooks.fxPunch then M.Fx.punch = HG.OrigHooks.fxPunch end
+            if HG.OrigHooks.fxKick then M.Fx.kick = HG.OrigHooks.fxKick end
             if HG.OrigHooks.fxGoal then M.Fx.goal = HG.OrigHooks.fxGoal end
             if HG.OrigHooks.fxKnockout then M.Fx.knockout = HG.OrigHooks.fxKnockout end
+        end
+        if M.Play and HG.OrigHooks.playEquip then
+            M.Play.equip = HG.OrigHooks.playEquip
+        end
+        if M.Net and HG.OrigHooks.netCall then
+            M.Net.call = HG.OrigHooks.netCall
         end
         if M.GoalArches and HG.OrigHooks.archMount then
             M.GoalArches.mount = HG.OrigHooks.archMount
@@ -12172,7 +12712,8 @@ do
         table.clear(HG.WrappedHooks)
         -- Restore Cosmetics & Player Data
         ConfigState.HGUnlockAll = false
-        ConfigState.HGOverrideCosmetics = false
+        ConfigState.HGCustomBallTrail = false
+        ConfigState.HGCustomKickSound = false
         pcall(syncCosmetics)
         ConfigState.HGDataTitleToggle = false
         ConfigState.HGDataLevelToggle = false
@@ -12229,6 +12770,9 @@ do
     local kickSec = UI.createSectionBox(MainTab, "Kick", "Right")
     createToggle(kickSec, "Auto Kick", false, function(val)
         ConfigState.HGAutoKick = val
+    end)
+    createToggle(kickSec, "Auto Rebound Combo", false, function(val)
+        ConfigState.HGAutoReboundCombo = val
     end)
     createToggle(kickSec, "Always Perfect Kick", false, function(val)
         ConfigState.HGAlwaysPerfect = val
@@ -12460,6 +13004,21 @@ do
     createToggle(espSec, "Wall & Goal Zone ESP", false, function(val)
         ConfigState.HGWallZoneEsp = val
     end)
+    createToggle(espSec, "Custom Ball Trail", false, function(val)
+        ConfigState.HGCustomBallTrail = val
+    end, {
+        SwatchColor = ConfigState.HGBallTrailColor,
+        OnColorChange = function(col) ConfigState.HGBallTrailColor = col end,
+    })
+    createDropdown(espSec, "Ball Trail Style", {
+        "Neon Solid",
+        "Gradient Fade",
+        "Lightning Pulse",
+        "Rainbow Flow",
+        "Starlight Ribbon",
+    }, "Neon Solid", function(opt)
+        ConfigState.HGBallTrailStyle = opt
+    end)
 
     -- RIGHT SECTION 1: PLAYER & HUD
     local plrSec = UI.createSectionBox(VisualsTab, "Player & Performance", "Right")
@@ -12491,9 +13050,6 @@ end
 --------------------------------------------------------------------------------
 do
     -- Dynamic catalog list builders (with safe fallbacks)
-    local ballList = { "classic", "void", "gold", "frostbell", "mothership", "plasma", "christmaslights", "clover", "magma", "nebula", "planet", "eight", "disco", "retro", "street" }
-    local effectList = { "boom", "blackhole", "northpole", "midnighttoll", "ufo", "phoenix", "piggy", "meteor", "halo", "fireworks", "lightning", "confetti", "slime" }
-    local archList = { "classic", "starfall", "evergreen", "chimegate", "candycane" }
     local emoteList = { "wave", "cheer", "clap", "laugh", "shush", "cry", "plane", "pushup", "kneeslide", "robot", "flex", "juggle", "worm", "yawn", "nap", "snowangel", "throne" }
     local titleList = { "r_legend", "r_champion", "r_diamond", "r_platinum", "r_gold", "dev", "vip", "weekly", "polarstar", "icecold", "legend", "champ", "striker", "keeper", "wall", "perfect", "hot", "rookie" }
 
@@ -12513,9 +13069,6 @@ do
                 end
                 return out
             end
-            local b = extractIds(cat.BALLS); if #b > 0 then ballList = b end
-            local e = extractIds(cat.EFFECTS); if #e > 0 then effectList = e end
-            local a = extractIds(cat.ARCHES); if #a > 0 then archList = a end
             local em = extractIds(cat.EMOTES); if #em > 0 then emoteList = em end
             local t = extractIds(cat.TITLES); if #t > 0 then titleList = t end
         end
@@ -12526,22 +13079,6 @@ do
     createToggle(cosSec, "Unlock All (Cosmetics + Emotes)", false, function(val)
         ConfigState.HGUnlockAll = val
         if HG.SyncCosmetics then HG.SyncCosmetics() end
-    end)
-    createToggle(cosSec, "Override Cosmetics", false, function(val)
-        ConfigState.HGOverrideCosmetics = val
-        if HG.SyncCosmetics then HG.SyncCosmetics() end
-    end)
-    createDropdown(cosSec, "Override Ball", ballList, ConfigState.HGOverrideBall, function(opt)
-        ConfigState.HGOverrideBall = opt
-        if ConfigState.HGOverrideCosmetics and HG.SyncCosmetics then HG.SyncCosmetics() end
-    end)
-    createDropdown(cosSec, "Override Goal Effect", effectList, ConfigState.HGOverrideEffect, function(opt)
-        ConfigState.HGOverrideEffect = opt
-        if ConfigState.HGOverrideCosmetics and HG.SyncCosmetics then HG.SyncCosmetics() end
-    end)
-    createDropdown(cosSec, "Override Arch", archList, ConfigState.HGOverrideArch, function(opt)
-        ConfigState.HGOverrideArch = opt
-        if ConfigState.HGOverrideCosmetics and HG.SyncCosmetics then HG.SyncCosmetics() end
     end)
     createDropdown(cosSec, "Emote", emoteList, ConfigState.HGEmoteChoice, function(opt)
         ConfigState.HGEmoteChoice = opt
@@ -12689,6 +13226,26 @@ do
             end)
         end)
     end
+
+    -- RIGHT SECTION 2: AUDIO
+    local audioSec = UI.createSectionBox(MiscTab, "Audio", "Right")
+    createToggle(audioSec, "Custom Kick Sound", false, function(val)
+        ConfigState.HGCustomKickSound = val
+    end)
+    createDropdown(audioSec, "Kick Sound", {
+        "Skeet / Gamesense",
+        "Neverlose",
+        "Rust Headshot",
+        "Bell",
+        "Bubble Pop",
+        "Heavy Impact",
+        "Frost Snap",
+    }, "Skeet / Gamesense", function(opt)
+        ConfigState.HGKickSoundPreset = opt
+        if ConfigState.HGCustomKickSound and HG.PlayCustomKickSound then
+            HG.PlayCustomKickSound(opt)
+        end
+    end)
 end
 
 
@@ -14525,7 +15082,7 @@ end)()
             "DataOverallToggle", "DataGoalsToggle", "DataAssistsToggle", "DataMatchesToggle",
                         "DataPotmToggle", "DataTimeToggle", "DataCardColorToggle", "DataCardSkinToggle",
             "HGSilentAim", "HGAutoCurve", "HGWallDodge", "HGFakeShot",
-            "HGAutoKick", "HGAlwaysPerfect", "HGAutoServe", "HGAutoPass",
+            "HGAutoKick", "HGAutoReboundCombo", "HGAlwaysPerfect", "HGAutoServe", "HGAutoPass",
             "HGDisableWeakTouch", "HGAutoCatch", "HGGlovesWalkIn",
             "HGAutoDive", "HGAutoGoalkeeper", "HGSpeedEnabled", "HGNoPlantSlow", "HGNoFreeze",
             "HGAutoRocket", "HGAutoMagnet", "HGAutoWall", "HGAutoShrink", "HGAutoGloves",
@@ -14534,9 +15091,9 @@ end)()
             "HGAutoVote", "HGFarmPractice", "HGDualAntiAFK", "HGAutoClaimAll",
             "HGAutoOpenPacks", "HGAutoBuyPacks",
             "HGBallEsp", "HGAntiGhost", "HGAntiDecoy", "HGTrajectoryEsp", "HGLandingMarker",
-            "HGWallZoneEsp", "HGPlayerEsp", "HGPlayer2DBox", "HGAbilityHud",
+            "HGWallZoneEsp", "HGCustomBallTrail", "HGPlayerEsp", "HGPlayer2DBox", "HGAbilityHud",
             "HGNoShake", "HGNoGoalFlash", "HGLockLighting",
-            "HGUnlockAll", "HGOverrideCosmetics", "HGEmoteWalk", "HGEmoteSpam", "HGNoPlaceCamReset",
+            "HGUnlockAll", "HGCustomKickSound", "HGEmoteWalk", "HGEmoteSpam", "HGNoPlaceCamReset",
             "HGDataTitleToggle", "HGDataLevelToggle", "HGDataCrownToggle", "HGDataStreakToggle",
             "HGDataVipStarToggle", "HGDataStatsToggle",
         }
