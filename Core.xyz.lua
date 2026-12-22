@@ -7250,22 +7250,28 @@ local function getViewportOriginOffset(guiObj, vp)
     local probe = UI and UI.OverlayProbe
     local refGui = (probe and probe.Parent) and probe or (UI and UI.OverlayContainer) or guiObj or (UI and UI.OverlayScreenGui) or (UI and UI.ScreenGui)
     local ox, oy = 0, 0
-    if refGui and refGui.AbsolutePosition then
+    local absSize = refGui and refGui.AbsoluteSize
+    local hasValidSize = (absSize and absSize.X > 10 and absSize.Y > 10)
+    local fullSpan = (vp and vp.X > 0 and vp.Y > 0 and hasValidSize and absSize.X >= (vp.X - 2) and absSize.Y >= (vp.Y - 2))
+
+    -- IgnoreGuiInset = true frames span full ViewportSize while Roblox still reports negative AbsolutePosition.Y (-58/-36);
+    -- never subtract negative AbsolutePosition or overlays shift downwards by +TopBarInset.
+    if fullSpan then
+        return 0, 0, 1, 1
+    end
+
+    if refGui and refGui.AbsolutePosition and hasValidSize then
         local pPos = refGui.AbsolutePosition
-        if math.abs(pPos.X) >= 0.5 then
+        if pPos.X >= 0.5 then
             ox = pPos.X
         end
-        if math.abs(pPos.Y) >= 0.5 then
+        if pPos.Y >= 0.5 then
             oy = pPos.Y
         end
     end
-    if ox == 0 and oy == 0 and vp and vp.X > 0 and vp.Y > 0 then
-        local sizeSource = (probe and probe.Parent and probe)
-            or (UI and UI.OverlayContainer and UI.OverlayContainer.Parent and UI.OverlayContainer)
-            or (UI and UI.OverlayScreenGui and UI.OverlayScreenGui.Parent and UI.OverlayScreenGui)
-            or refGui
-        local absSize = sizeSource and sizeSource.AbsoluteSize
-        if absSize and absSize.X > 10 and absSize.Y > 10 and (absSize.X < vp.X - 2 or absSize.Y < vp.Y - 2) then
+
+    if ox == 0 and oy == 0 and vp and vp.X > 0 and vp.Y > 0 and hasValidSize then
+        if absSize.X < (vp.X - 2) or absSize.Y < (vp.Y - 2) then
             local okInset, tl, br = pcall(function()
                 return GuiService and GuiService:GetGuiInset()
             end)
@@ -7273,11 +7279,13 @@ local function getViewportOriginOffset(guiObj, vp)
                 local brX = (br and br.X) or 0
                 local brY = (br and br.Y) or 0
                 if absSize.X < (vp.X - brX - 2) then
-                    ox = tl.X
+                    ox = (tl.X > 0) and tl.X or ((vp.X - absSize.X) * 0.5)
                 end
                 if absSize.Y < (vp.Y - brY - 2) then
-                    oy = tl.Y
+                    oy = (tl.Y > 0) and tl.Y or (vp.Y - absSize.Y - brY)
                 end
+            elseif absSize.Y < (vp.Y - 2) then
+                oy = vp.Y - absSize.Y
             end
         end
     end
