@@ -84,7 +84,7 @@ local CONFIG_INDEX_FILE = CONFIG_FOLDER .. "/ConfigIndex.json"
 local AUTO_LOAD_FILE = CONFIG_FOLDER .. "/AutoLoadConfig.txt"
 local AUTO_LOAD_TELEPORT_FILE = CONFIG_FOLDER .. "/AutoLoadTeleport.txt"
 local CHANGELOG_SEEN_FILE = FS_FOLDER .. "/SeenChangelogVersion.txt"
-local CHANGELOG_VERSION = "v4.5"
+local CHANGELOG_VERSION = "v4.6"
 local CHANGELOG_DATE = "Dec 21, 2026"
 local WAYPOINTS_FILE = FS_FOLDER .. "/Waypoints_" .. CURRENT_PLACE_ID .. ".json"
 
@@ -1784,13 +1784,14 @@ do
 
     createChangelogGroup(2, "[+] Added Features", Color3.fromRGB(72, 245, 148), {
         "[+] True Saved Inventory Unlock All + Local-Only Goal/KO/Arch/Ball/Title Visuals",
-        "[+] Auto Kick Auto-Positioning for incoming shots, passes & high drops",
+        "[+] Auto Kick Auto-Positioning (triggers only on incoming balls near your goal post)",
         "[+] Auto Rebound Combo (chains max S.max dive rebounds before Auto Kick finish)",
         "[+] Custom Ball Trail (5 styles + color picker) & Custom Kick Sound (7 presets)",
         "[+] Full Hyper Goal Engine (Silent Aim, Curve, Ronaldo/Aggressive/Balanced AI)",
     })
 
     createChangelogGroup(3, "[*] Fixed", Color3.fromRGB(105, 205, 255), {
+        "[*] Fixed Auto Kick & Auto Play roaming far from goal — now patrols tightly near your goal post",
         "[*] Fixed Auto Dive / Auto Kick missing very high shots & teammate/self rebounds",
         "[*] Fixed Auto Dive following manual WASD / thumbstick joystick instead of ball",
         "[*] Fixed Auto Goalkeeper to dive-only + smart teammate rebounds/passes (no kicking)",
@@ -12220,18 +12221,19 @@ do
             return
         end
 
-        -- Active Ball Flight Processing vs Between-Play Smooth Bisector Guard
+        -- Active Ball Flight Processing vs Between-Play Smooth Goal-Post Bisector Guard
         if not (f and not f.still and not S.over) then
             if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) and not Game.diving() then
                 local refPos = (f and f.p0) or (S.serve and getFigurePos(S.serve)) or currentBallPos() or (S.A and S.A.mid) or (mySide.c + mySide.n * 24)
                 local maxDepth = math.max(5.5, (mySide.depth or 14) - 1.5)
                 local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.78)
+                local maxPostLat = math.max(1.0, math.min(maxLat, (mySide.w or 18) * 0.38))
                 local toRef = Vector3.new(refPos.X - mySide.c.X, 0, refPos.Z - mySide.c.Z)
                 local refDepth = math.max(8, toRef:Dot(mySide.n))
                 local refLat = toRef:Dot(mySide.r)
                 local pureGkIdle = (ConfigState.HGAutoGoalkeeper and not ConfigState.HGAutoPlay)
-                local guardDepth = pureGkIdle and 5.0 or (isRonaldo and math.min(maxDepth, 10.8) or (isAggressive and math.min(maxDepth, 9.8) or 6.8))
-                local guardLat = math.clamp(refLat * math.clamp(guardDepth / refDepth, 0.25, 0.85), -maxLat, maxLat)
+                local guardDepth = pureGkIdle and 3.8 or (isRonaldo and math.min(maxDepth, 5.4) or (isAggressive and math.min(maxDepth, 5.0) or math.min(maxDepth, 4.4)))
+                local guardLat = math.clamp(refLat * math.clamp(guardDepth / refDepth, 0.25, 0.85), -maxPostLat, maxPostLat)
                 local homePos = Arena.clamp(mySide, mySide.c + mySide.n * guardDepth + mySide.r * guardLat)
                 local toHome = Vector3.new(homePos.X - hrp.Position.X, 0, homePos.Z - hrp.Position.Z)
                 local distHome = toHome.Magnitude
@@ -12248,6 +12250,9 @@ do
                     HG.DesiredMoveDir = Vector3.zero
                     hum:Move(Vector3.zero, false)
                 end
+            else
+                HG.DesiredMoveDir = nil
+                HG.DesiredMoveUrgent = false
             end
             return
         end
@@ -12277,8 +12282,14 @@ do
         local bestKickPos = impactPos
         local bestKickTime = timeLeft
         local foundKickIntercept = false
+        local anyKickPos = impactPos
+        local anyKickTime = timeLeft
+        local anyKickDepth = 999
+        local foundAnyKick = false
         local bestDropZonePos = impactPos
         local foundDropZone = false
+        local anyDropZonePos = impactPos
+        local foundAnyDropZone = false
         local goalLineBlockPos = impactPos
         local bestPlaneScore = 1e9
         local diveTarget = impactPos
@@ -12287,6 +12298,7 @@ do
         local bestDiveScore = -1e9
         local walkSpeed = (Config.BODY.walk or 22) * (Game.walkScale or 1)
         local reachPad = (isRonaldo or isAggressive) and (Config.BODY.kickPerfectD + 1.0 + bigExtra) or (Config.BODY.kickPerfectD + bigExtra)
+        local postKickMaxDepth = math.min(math.max(6.0, (mySide.depth or 14) - 1.5), 9.0)
 
         if isIncoming or isPass then
             local samples = 36
@@ -12300,17 +12312,32 @@ do
                 local horizD = Vector3.new(pt.X - hrp.Position.X, 0, pt.Z - hrp.Position.Z).Magnitude
                 local depthInBox = (pt - mySide.c):Dot(mySide.n)
 
-                -- Kick scan: skip sky-high segments above jump-kick apex!
+                -- Kick scan: skip sky-high segments and prioritize intercepts near our goal post on incoming balls!
                 local popKickReady = (not isReboundPop) or (tSample >= 0.24)
+                local nearPostDepthOk = (not isIncoming) or (depthInBox <= postKickMaxDepth) or (dtSample <= 0.30)
                 if popKickReady and pt.Y <= maxKickHeightY then
-                    if not foundDropZone and pt.Y <= groundRootY + 9.6 + bigExtra then
-                        bestDropZonePos = pt
-                        foundDropZone = true
+                    if pt.Y <= groundRootY + 9.6 + bigExtra then
+                        if not foundAnyDropZone then
+                            anyDropZonePos = pt
+                            foundAnyDropZone = true
+                        end
+                        if not foundDropZone and nearPostDepthOk then
+                            bestDropZonePos = pt
+                            foundDropZone = true
+                        end
                     end
-                    if not foundKickIntercept and horizD <= dtSample * walkSpeed + reachPad then
-                        bestKickPos = pt
-                        bestKickTime = dtSample
-                        foundKickIntercept = true
+                    if horizD <= dtSample * walkSpeed + reachPad then
+                        if not foundAnyKick then
+                            anyKickPos = pt
+                            anyKickTime = dtSample
+                            anyKickDepth = depthInBox
+                            foundAnyKick = true
+                        end
+                        if not foundKickIntercept and nearPostDepthOk then
+                            bestKickPos = pt
+                            bestKickTime = dtSample
+                            foundKickIntercept = true
+                        end
                     end
                 end
 
@@ -12341,8 +12368,19 @@ do
             end
         end
 
-        if not foundKickIntercept and foundDropZone then
-            bestKickPos = bestDropZonePos
+        if not foundDropZone and foundAnyDropZone then
+            bestDropZonePos = anyDropZonePos
+            foundDropZone = true
+        end
+        if not foundKickIntercept then
+            if foundDropZone and (not isIncoming or (bestDropZonePos - mySide.c):Dot(mySide.n) <= postKickMaxDepth + 1.0) then
+                bestKickPos = bestDropZonePos
+            elseif foundAnyKick and (not isIncoming or anyKickDepth <= postKickMaxDepth + 1.5) then
+                bestKickPos = anyKickPos
+                bestKickTime = anyKickTime
+            elseif isIncoming then
+                bestKickPos = goalLineBlockPos
+            end
         end
         if isIncoming and foundDive then
             HG.LastDiveSafeTarget = diveTarget
@@ -12612,11 +12650,30 @@ do
             end
         end
 
-        -- 4. Positioning Engine (Auto Goalkeeper AI + Auto Play Smooth Pro Positioning + Auto Kick Auto-Positioning + Auto Rebound Combo)
-        local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or (autoKickActive and (isIncoming or isPass)))
+        -- 4. Positioning Engine (Goal-Post-Tight Auto Kick Auto-Positioning + Pro Goal-Post Auto Play / Goalkeeper + Auto Rebound Combo)
+        local liveBallNow = currentBallPos() or Path.at(f, tau)
+        local liveBallOff = Vector3.new(liveBallNow.X - mySide.c.X, 0, liveBallNow.Z - mySide.c.Z)
+        local liveBallDepth = liveBallOff:Dot(mySide.n)
+        local ballDistFromPost = liveBallOff.Magnitude
+        local kickCheckPos = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or goalLineBlockPos)
+        local kickSpotDepth = (kickCheckPos - mySide.c):Dot(mySide.n)
+        local kickNearPost = isIncoming and (kickSpotDepth <= 9.5) and (liveBallDepth <= 22.0 or ballDistFromPost <= 24.0 or timeLeft <= 0.75)
+
+        local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or (ConfigState.HGAutoKick and not pureGkMode and kickNearPost))
         if shouldAutoMove and not Game.diving() then
             local maxDepth = math.max(5.5, (mySide.depth or 14) - 0.6)
             local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.80)
+            local maxPostLat = math.max(1.0, math.min(maxLat, (mySide.w or 18) * 0.42))
+            local function clampNearPostPos(pos, maxD, maxL)
+                local off = Vector3.new(pos.X - mySide.c.X, 0, pos.Z - mySide.c.Z)
+                local d = math.clamp(off:Dot(mySide.n), 0.8, maxD)
+                local l = math.clamp(off:Dot(mySide.r), -maxL, maxL)
+                return Vector3.new(
+                    mySide.c.X + mySide.n.X * d + mySide.r.X * l,
+                    pos.Y,
+                    mySide.c.Z + mySide.n.Z * d + mySide.r.Z * l
+                )
+            end
             local desiredPos = nil
             local urgentMove = false
 
@@ -12632,56 +12689,63 @@ do
                     local rawTarget = foundDive and diveTarget or goalLineBlockPos
                     if #mates > 0 then
                         local mate = mates[1]
-                        local mateLat = math.clamp(mate.lat, -maxLat, maxLat)
+                        local mateLat = math.clamp(mate.lat, -maxPostLat, maxPostLat)
                         local tgtLat = (rawTarget - mySide.c):Dot(mySide.r)
                         rawTarget = rawTarget + mySide.r * math.clamp((mateLat - tgtLat) * 0.14, -2.0, 2.0)
                     end
-                    desiredPos = rawTarget
+                    desiredPos = clampNearPostPos(rawTarget, math.min(maxDepth, 7.6), maxPostLat)
                     urgentMove = (timeLeft <= 1.15)
                 elseif isIncoming then
-                    -- Stay committed to bestKickPos when interceptable so Auto Kick walks smoothly into kickIdeal instead of snapping
+                    -- Only auto-position close to the goal post for incoming shots so fast strikes never catch us out of box
                     local rawTarget = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or goalLineBlockPos)
-                    desiredPos = rawTarget
+                    desiredPos = clampNearPostPos(rawTarget, math.min(maxDepth, 8.4), maxPostLat)
                     urgentMove = (bestKickTime <= 1.10 or timeLeft <= 1.15)
                 else
-                    desiredPos = bestKickPos
-                    urgentMove = (bestKickTime <= 0.95)
+                    -- Auto Play pass intercept: only step if pass is already near our post, otherwise hold goal-post bisector pocket
+                    local passDepth = (bestKickPos - mySide.c):Dot(mySide.n)
+                    if passDepth <= 9.5 then
+                        desiredPos = clampNearPostPos(bestKickPos, math.min(maxDepth, 7.8), maxPostLat)
+                        urgentMove = (bestKickTime <= 0.95)
+                    end
                 end
 
                 if desiredPos and isIncoming and desiredPos.Y > hrp.Position.Y + 3.2 and (desiredPos - hrp.Position).Magnitude < 13 and bestKickTime <= 0.45 and hum.FloorMaterial ~= Enum.Material.Air then
                     hum.Jump = true
                 end
-            elseif ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay then
-                -- Outgoing ball / opponent windup: smooth Pro Striker / Sweeper / Keeper positioning (NO micro-steps!)
+            end
+
+            if not desiredPos and (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) then
+                -- Outgoing ball / opponent windup: stay tight around the goal post tracking the shooter/ball bisector smoothly
                 local liveBall = currentBallPos() or f.p3 or (S.A and S.A.mid) or (mySide.c + mySide.n * 24)
                 local toBall = Vector3.new(liveBall.X - mySide.c.X, 0, liveBall.Z - mySide.c.Z)
                 local ballDepth = math.max(7.0, toBall:Dot(mySide.n))
                 local ballLat = toBall:Dot(mySide.r)
-                local ballDistFromMyGoal = toBall.Magnitude
-                local farUpPitch = (ballDistFromMyGoal > maxDepth * 1.45)
 
                 local keeperDepth
                 if pureGkMode then
-                    -- Pure Auto Goalkeeper: disciplined goal-line & bisector pocket
-                    keeperDepth = math.clamp(4.4 + ballDepth * 0.075, 4.4, math.min(maxDepth, 8.6))
+                    keeperDepth = math.clamp(3.2 + ballDepth * 0.045, 3.4, math.min(maxDepth, 5.2))
                 elseif isRonaldo then
-                    -- Best Striker & Defender: pushes high into front attacking pocket when ball is up-pitch, drops smoothly when opponent lines up shot
-                    keeperDepth = farUpPitch and math.clamp(maxDepth * 0.88, 9.0, maxDepth - 0.6) or math.clamp(maxDepth * 0.66, 7.2, maxDepth - 1.5)
+                    keeperDepth = math.clamp(4.2 + ballDepth * 0.048, 4.2, math.min(maxDepth, 6.4))
                 elseif isAggressive then
-                    keeperDepth = farUpPitch and math.clamp(maxDepth * 0.78, 7.8, maxDepth - 1.0) or math.clamp(maxDepth * 0.58, 6.2, maxDepth - 2.0)
+                    keeperDepth = math.clamp(3.9 + ballDepth * 0.045, 3.9, math.min(maxDepth, 5.9))
                 else
-                    -- Balanced: clean midfield/box depth
-                    keeperDepth = math.clamp(5.2 + ballDepth * 0.085, 5.4, math.min(maxDepth, 9.8))
+                    keeperDepth = math.clamp(3.6 + ballDepth * 0.042, 3.6, math.min(maxDepth, 5.4))
                 end
 
-                local targetLat = math.clamp(ballLat * math.clamp(keeperDepth / ballDepth, 0.25, 0.82), -maxLat, maxLat)
+                local targetLat = math.clamp(ballLat * math.clamp(keeperDepth / ballDepth, 0.25, 0.82), -maxPostLat, maxPostLat)
                 desiredPos = mySide.c + mySide.n * keeperDepth + mySide.r * targetLat
                 urgentMove = false
             end
 
             if desiredPos then
                 applyProSmoothMove(desiredPos, urgentMove)
+            else
+                HG.DesiredMoveDir = nil
+                HG.DesiredMoveUrgent = false
             end
+        elseif not Game.diving() then
+            HG.DesiredMoveDir = nil
+            HG.DesiredMoveUrgent = false
         end
     end
 
