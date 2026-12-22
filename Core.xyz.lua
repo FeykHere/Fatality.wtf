@@ -1589,6 +1589,7 @@ do
         "[+] Added Universal Silent Aim (FOV, Hit Chance, Prediction & WallBang 1-3 Walls)",
         "[+] Added 6 Custom 3D Bullet Tracer styles with Still/Gradient/Rainbow modes",
         "[+] Added Mouse Button Keybind support (MB1-MB5) on bracket keybind badges",
+        "[*] Aimbot & Silent Aim keybinds now use Hold mode; all other keybinds stay Toggle",
     })
 
     createChangelogGroup(2, "[*] Fixed & Improved", Color3.fromRGB(105, 205, 255), {
@@ -4081,6 +4082,13 @@ local function createToggle(page, text, defaultVal, callback, extraOpts)
                 KeyCode = nil,
                 UserInputType = nil,
                 KeyName = nil,
+                HoldMode = (extraOpts.KeybindMode == "Hold"),
+                HoldActive = false,
+                SetState = function(v)
+                    if setState then
+                        setState(v == true, true)
+                    end
+                end,
                 Toggle = function()
                     if setState then
                         setState(not state, true)
@@ -14452,7 +14460,7 @@ end)()
             State.aimSwitchCooldownUntil = 0
             State.aimHumanLastTarget = nil
         end
-    end, { ShowKeybindBadge = true })
+    end, { ShowKeybindBadge = true, KeybindMode = "Hold" })
     createDropdown(CombatTab, "Aimbot Mode", { "Camera CFrame", "MouseMoverel", "MouseMoveAbs" }, ConfigState.AimbotMode or "Camera CFrame", function(opt)
         ConfigState.AimbotMode = opt
         State.aimLastWarnedMode = nil
@@ -14643,7 +14651,7 @@ end)()
             State.silentCurrentTargetModel = nil
             State.silentSwitchCooldownUntil = 0
         end
-    end, { ShowKeybindBadge = true })
+    end, { ShowKeybindBadge = true, KeybindMode = "Hold" })
     createDropdown(CombatTab, "Silent Method", { "Raycast", "__namecall", "Mouse.Hit", "Mouse.Target" }, ConfigState.SilentMethod or "Raycast", function(opt)
         ConfigState.SilentMethod = opt
     end)
@@ -21561,6 +21569,10 @@ local keybindInputBeganFn = function(input, gpe)
             local entry = State.listeningKeybindEntry
             State.listeningKeybindEntry = nil
             State.listeningJustBoundAt = os.clock()
+            if entry.HoldMode and entry.HoldActive then
+                entry.HoldActive = false
+                if entry.SetState then entry.SetState(false) end
+            end
             if kName == "Backspace" or kName == "Delete" or kName == "Escape" then
                 entry.KeyCode = nil
                 entry.UserInputType = nil
@@ -21582,6 +21594,10 @@ local keybindInputBeganFn = function(input, gpe)
             local entry = State.listeningKeybindEntry
             State.listeningKeybindEntry = nil
             State.listeningJustBoundAt = os.clock()
+            if entry.HoldMode and entry.HoldActive then
+                entry.HoldActive = false
+                if entry.SetState then entry.SetState(false) end
+            end
             entry.KeyCode = nil
             entry.UserInputType = uit
             entry.KeyName = mName
@@ -21606,18 +21622,58 @@ local keybindInputBeganFn = function(input, gpe)
                     matched = true
                 end
             end
-            if matched and entry.Toggle then
-                entry.Toggle()
+            if matched then
+                if entry.HoldMode then
+                    entry.HoldActive = true
+                    if entry.SetState then
+                        entry.SetState(true)
+                    end
+                elseif entry.Toggle then
+                    entry.Toggle()
+                end
             end
         end
     end
 end
+
+local keybindInputEndedFn = function(input)
+    if not (State.isAuthorized and isPCDevice() and input) then
+        return
+    end
+    local uit = input.UserInputType
+    for _, entry in ipairs(State.registeredKeybinds) do
+        if entry.HoldMode and entry.HoldActive then
+            local matched = false
+            if entry.KeyCode ~= nil and input.KeyCode == entry.KeyCode then
+                matched = true
+            elseif entry.UserInputType ~= nil and uit == entry.UserInputType then
+                matched = true
+            end
+            if matched then
+                entry.HoldActive = false
+                if entry.SetState then
+                    entry.SetState(false)
+                end
+            end
+        end
+    end
+end
+
 State.trackConnection(UserInputService.InputBegan:Connect(keybindInputBeganFn))
+State.trackConnection(UserInputService.InputEnded:Connect(keybindInputEndedFn))
 
 pcall(function()
     if UserInputService.WindowFocusReleased and UserInputService.WindowFocusReleased.Connect then
         State.trackConnection(UserInputService.WindowFocusReleased:Connect(function()
             State.isWindowFocused = false
+            for _, entry in ipairs(State.registeredKeybinds or {}) do
+                if entry.HoldMode and entry.HoldActive then
+                    entry.HoldActive = false
+                    if entry.SetState then
+                        entry.SetState(false)
+                    end
+                end
+            end
             if ConfigState.PauseRenderOnTabOut and UI.RenderSaverOverlay then
                 UI.RenderSaverOverlay.Visible = true
             end
