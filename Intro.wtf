@@ -65,12 +65,14 @@ local cb = env.FatalityWtf_OnLoadCallback or gFallback.FatalityWtf_OnLoadCallbac
 local onLoadCallback = (type(cb) == "function") and cb or nil
 local waitForCompletion = (env.FatalityWtf_WaitForCompletion == true) or (gFallback.FatalityWtf_WaitForCompletion == true)
 local skipFetch = (env.FatalityWtf_SkipFetch == true) or (gFallback.FatalityWtf_SkipFetch == true)
+local autoLoadMode = (env.FatalityWtf_AutoLoad == true) or (gFallback.FatalityWtf_AutoLoad == true)
 env.FatalityWtf_Mode = nil
 env.FatalityWtf_GameName = nil
 env.FatalityWtf_LoadUrl = nil
 env.FatalityWtf_OnLoadCallback = nil
 env.FatalityWtf_WaitForCompletion = nil
 env.FatalityWtf_SkipFetch = nil
+env.FatalityWtf_AutoLoad = nil
 env.FatalityWtf_IntroAborted = nil
 env.FatalityWtf_IntroResult = nil
 if gFallback ~= env then
@@ -80,6 +82,7 @@ if gFallback ~= env then
     gFallback.FatalityWtf_OnLoadCallback = nil
     gFallback.FatalityWtf_WaitForCompletion = nil
     gFallback.FatalityWtf_SkipFetch = nil
+    gFallback.FatalityWtf_AutoLoad = nil
     gFallback.FatalityWtf_IntroAborted = nil
     gFallback.FatalityWtf_IntroResult = nil
 end
@@ -318,7 +321,7 @@ local card = Instance.new("Frame")
 card.Name = "Card"
 card.AnchorPoint = Vector2.new(0.5, 0.5)
 card.Position = centerPos
-card.Size = CONFIG.CardSize
+card.Size = autoLoadMode and CONFIG.LoaderSize or CONFIG.CardSize
 card.BackgroundColor3 = CONFIG.Colors.Bg
 card.BackgroundTransparency = 0
 card.BorderSizePixel = 0
@@ -427,6 +430,7 @@ local introLayer = Instance.new("Frame")
 introLayer.Name = "IntroLayer"
 introLayer.Size = UDim2.fromScale(1, 1)
 introLayer.BackgroundTransparency = 1
+introLayer.Visible = not autoLoadMode
 introLayer.ZIndex = 15
 introLayer.Parent = card
 
@@ -941,7 +945,7 @@ local function scrambleText(label, targetText, prefix, duration)
     end
 end
 
-local function morphAndLoad()
+local function morphAndLoad(fromAutoLoad)
     if busy or not ready then return end
     busy = true
     ready = false
@@ -973,26 +977,31 @@ local function morphAndLoad()
         end)
     end
 
-    -- Fade out intro content
-    local fOut = 0.16
-    for _, v in ipairs(introLayer:GetDescendants()) do
-        if v:IsA("TextLabel") or v:IsA("TextButton") then
-            tween(v, fOut, { TextTransparency = 1, BackgroundTransparency = 1 })
-        elseif v:IsA("Frame") then
-            tween(v, fOut, { BackgroundTransparency = 1 })
-        elseif v:IsA("UIStroke") then
-            tween(v, fOut, { Transparency = 1 })
+    if not fromAutoLoad then
+        -- Fade out intro content
+        local fOut = 0.16
+        for _, v in ipairs(introLayer:GetDescendants()) do
+            if v:IsA("TextLabel") or v:IsA("TextButton") then
+                tween(v, fOut, { TextTransparency = 1, BackgroundTransparency = 1 })
+            elseif v:IsA("Frame") then
+                tween(v, fOut, { BackgroundTransparency = 1 })
+            elseif v:IsA("UIStroke") then
+                tween(v, fOut, { Transparency = 1 })
+            end
         end
+
+        task.wait(fOut + 0.02)
+        if not alive then return end
+        introLayer.Visible = false
+
+        -- Smoothly morph card into 557x254 loader frame
+        tween(card, 0.36, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+        task.wait(0.37)
+        if not alive then return end
+    else
+        introLayer.Visible = false
+        card.Size = CONFIG.LoaderSize
     end
-
-    task.wait(fOut + 0.02)
-    if not alive then return end
-    introLayer.Visible = false
-
-    -- Smoothly morph card into 557x254 loader frame
-    tween(card, 0.36, { Size = CONFIG.LoaderSize }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
-    task.wait(0.37)
-    if not alive then return end
 
     -- Reveal monochrome loader layer
     loaderLayer.Visible = true
@@ -1200,15 +1209,17 @@ track(closeBtn.MouseButton1Click:Connect(onCloseActivated))
 track(closeBtn.Activated:Connect(onCloseActivated))
 
 -- Subtle ambient glitch loop while idle
-task.spawn(function()
-    while alive do
-        task.wait(2.2)
-        if not alive or morphing or busy then break end
-        if ready and random() < 0.4 then
-            triggerGlitch(random(3, 6), random(5, 11) / 100, true)
+if not autoLoadMode then
+    task.spawn(function()
+        while alive do
+            task.wait(2.2)
+            if not alive or morphing or busy then break end
+            if ready and random() < 0.4 then
+                triggerGlitch(random(3, 6), random(5, 11) / 100, true)
+            end
         end
-    end
-end)
+    end)
+end
 
 -- Fast opening intro (~0.75s total) with instant solid black full-screen cover
 local function playIntro()
@@ -1259,7 +1270,27 @@ local function playIntro()
     task.wait(0.22)
 end
 
-playIntro()
+-- AutoLoad path: skip clickable intro card and jump directly into the exact same animated progress loader
+local function playAutoLoad()
+    blur.Size = CONFIG.BlurTarget
+    backdrop.BackgroundTransparency = 0
+    flashOverlay.BackgroundTransparency = 0
+    card.Size = CONFIG.LoaderSize
+    card.BackgroundTransparency = 0
+    cardStroke.Transparency = 0
+    introLayer.Visible = false
+    task.wait(0.03)
+    if not alive then return end
+    tween(flashOverlay, 0.16, { BackgroundTransparency = 1 })
+    ready = true
+    morphAndLoad(true)
+end
+
+if autoLoadMode then
+    playAutoLoad()
+else
+    playIntro()
+end
 if waitForCompletion then
     while not waitDone do
         task.wait(0.03)

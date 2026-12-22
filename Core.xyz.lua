@@ -262,7 +262,7 @@ do
     for _, container in ipairs({ guiParent, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"), CoreGui }) do
         if container then
             pcall(function()
-                for _, remName in ipairs({ "CoreXYZ_Universal", "CoreXYZ_Overlays" }) do
+                for _, remName in ipairs({ "CoreXYZ_Universal", "CoreXYZ_OverlayGui", "CoreXYZ_Overlays" }) do
                     local existing = container:FindFirstChild(remName)
                     if existing then existing:Destroy() end
                 end
@@ -1146,6 +1146,57 @@ do
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     UI.ScreenGui = ScreenGui
 
+    ScreenGui.Parent = guiParent
+
+    -- Dedicated un-inset ScreenGui for ESP + FOV Circle + Crosshair so executor getHui() ScreenGuis never impose TopBar inset
+    local OverlayScreenGui = Instance.new("ScreenGui")
+    OverlayScreenGui.Name = "CoreXYZ_OverlayGui"
+    OverlayScreenGui.ResetOnSpawn = false
+    OverlayScreenGui.IgnoreGuiInset = true
+    pcall(function()
+        if Enum.ScreenInsets then
+            OverlayScreenGui.ScreenInsets = Enum.ScreenInsets.None
+        end
+        if Enum.SafeAreaCompatibility then
+            OverlayScreenGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+        end
+        OverlayScreenGui.ClipToDeviceSafeArea = false
+    end)
+    OverlayScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    OverlayScreenGui.DisplayOrder = 2147483640
+    local overlayGuiRoot = nil
+    if not ancestorSG then
+        local okSelf = pcall(function() OverlayScreenGui.Parent = guiParent end)
+        if okSelf and OverlayScreenGui.Parent then
+            overlayGuiRoot = OverlayScreenGui
+        end
+    end
+    if not overlayGuiRoot then
+        local okCore = pcall(function()
+            if CoreGui then
+                OverlayScreenGui.Parent = CoreGui
+            end
+        end)
+        if okCore and OverlayScreenGui.Parent then
+            overlayGuiRoot = OverlayScreenGui
+        end
+    end
+    if not overlayGuiRoot then
+        local okPG = pcall(function()
+            local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            if pg then
+                OverlayScreenGui.Parent = pg
+            end
+        end)
+        if okPG and OverlayScreenGui.Parent then
+            overlayGuiRoot = OverlayScreenGui
+        end
+    end
+    if not overlayGuiRoot then
+        pcall(function() OverlayScreenGui.Parent = guiParent end)
+    end
+    UI.OverlayScreenGui = OverlayScreenGui
+
     local OverlayContainer = Instance.new("Frame")
     OverlayContainer.Name = "CoreXYZ_Overlays"
     OverlayContainer.Size = UDim2.fromScale(1, 1)
@@ -1155,19 +1206,13 @@ do
     OverlayContainer.Active = false
     OverlayContainer.ClipsDescendants = false
     OverlayContainer.ZIndex = 2
-    if ancestorSG then
-        OverlayContainer.Parent = guiParent
-        ScreenGui.Parent = guiParent
-    else
-        ScreenGui.Parent = guiParent
-        OverlayContainer.Parent = ScreenGui
-    end
+    OverlayContainer.Parent = (OverlayScreenGui.Parent and OverlayScreenGui) or (ancestorSG and guiParent or ScreenGui)
     UI.OverlayContainer = OverlayContainer
 
     local OverlayProbe = Instance.new("Frame")
     OverlayProbe.Name = "OverlayProbe"
-    OverlayProbe.Position = UDim2.fromOffset(0, 0)
-    OverlayProbe.Size = UDim2.fromOffset(100, 100)
+    OverlayProbe.Position = UDim2.fromScale(0, 0)
+    OverlayProbe.Size = UDim2.fromScale(1, 1)
     OverlayProbe.BackgroundTransparency = 1
     OverlayProbe.BorderSizePixel = 0
     OverlayProbe.Active = false
@@ -7203,31 +7248,24 @@ local CORE_ESP_BODY_PARTS = {
 
 local function getViewportOriginOffset(guiObj, vp)
     local probe = UI and UI.OverlayProbe
-    local refGui = (probe and probe.Parent) and probe or (UI and UI.OverlayContainer) or guiObj or (UI and UI.ScreenGui)
-    local ox, oy, invSX, invSY = 0, 0, 1, 1
-    if probe and probe.Parent then
-        local pSize = probe.AbsoluteSize
-        local pPos = probe.AbsolutePosition
-        if pSize and pSize.X > 10 and pSize.Y > 10 then
-            ox, oy = pPos.X, pPos.Y
-            invSX, invSY = 100 / pSize.X, 100 / pSize.Y
+    local refGui = (probe and probe.Parent) and probe or (UI and UI.OverlayContainer) or guiObj or (UI and UI.OverlayScreenGui) or (UI and UI.ScreenGui)
+    local ox, oy = 0, 0
+    if refGui and refGui.AbsolutePosition then
+        local pPos = refGui.AbsolutePosition
+        if math.abs(pPos.X) >= 0.5 then
+            ox = pPos.X
         end
-    elseif refGui and refGui.AbsolutePosition then
-        ox, oy = refGui.AbsolutePosition.X, refGui.AbsolutePosition.Y
-    end
-    if ox == 0 and oy == 0 then
-        local anc = UI and UI.AncestorScreenGui
-        if anc and anc.AbsolutePosition then
-            ox, oy = anc.AbsolutePosition.X, anc.AbsolutePosition.Y
+        if math.abs(pPos.Y) >= 0.5 then
+            oy = pPos.Y
         end
     end
     if ox == 0 and oy == 0 and vp and vp.X > 0 and vp.Y > 0 then
-        local sizeSource = (UI and UI.OverlayContainer and UI.OverlayContainer.Parent and UI.OverlayContainer)
-            or (UI and UI.AncestorScreenGui)
-            or (UI and UI.ScreenGui)
+        local sizeSource = (probe and probe.Parent and probe)
+            or (UI and UI.OverlayContainer and UI.OverlayContainer.Parent and UI.OverlayContainer)
+            or (UI and UI.OverlayScreenGui and UI.OverlayScreenGui.Parent and UI.OverlayScreenGui)
             or refGui
         local absSize = sizeSource and sizeSource.AbsoluteSize
-        if absSize and absSize.X > 0 and absSize.Y > 0 and (absSize.X < vp.X - 2 or absSize.Y < vp.Y - 2) then
+        if absSize and absSize.X > 10 and absSize.Y > 10 and (absSize.X < vp.X - 2 or absSize.Y < vp.Y - 2) then
             local okInset, tl, br = pcall(function()
                 return GuiService and GuiService:GetGuiInset()
             end)
@@ -7243,7 +7281,7 @@ local function getViewportOriginOffset(guiObj, vp)
             end
         end
     end
-    return ox, oy, invSX, invSY
+    return ox, oy, 1, 1
 end
 
 local function collectCharacterBodyParts(char, hrp)
@@ -21088,6 +21126,8 @@ end)()
                     if type(src) == "string" and #src > 100 then
                         local fn = loadstring(src)
                         if type(fn) == "function" then
+                            if type(g) == "table" then g.FatalityWtf_AutoLoad = true end
+                            if type(_G) == "table" then _G.FatalityWtf_AutoLoad = true end
                             pcall(fn)
                         end
                     end
@@ -21403,6 +21443,10 @@ end)()
                 pcall(function() UI.OverlayContainer:Destroy() end)
                 UI.OverlayContainer = nil
             end
+            if UI.OverlayScreenGui then
+                pcall(function() UI.OverlayScreenGui:Destroy() end)
+                UI.OverlayScreenGui = nil
+            end
             if UI.ScreenGui then
                 pcall(function() UI.ScreenGui:Destroy() end)
                 UI.ScreenGui = nil
@@ -21421,6 +21465,7 @@ end)()
                     for _, child in ipairs(container:GetChildren()) do
                         local n = child.Name or ""
                         if n == "CoreXYZ_Universal"
+                            or n == "CoreXYZ_OverlayGui"
                             or n == "CoreXYZ_Overlays"
                             or n == "HyperGoal_BoxOverlay"
                             or n == "CoreXYZ_NotificationGui"
@@ -22166,7 +22211,7 @@ do
         end
 
         local camVp = camera.ViewportSize
-        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset(UI.OverlayContainer or UI.ScreenGui, camVp)
+        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset(UI.OverlayContainer or UI.OverlayScreenGui or UI.ScreenGui, camVp)
         local vpCenterPos = UDim2.fromOffset((camVp.X * 0.5 - ovOffX) * invSX, (camVp.Y * 0.5 - ovOffY) * invSY)
         if UI.FovCircle and UI.FovCircle.Position ~= vpCenterPos then
             UI.FovCircle.Position = vpCenterPos
@@ -22291,6 +22336,31 @@ do
             end
         end
 
+        -- Normalize any prior stretch from camera.CFrame, then apply Resolution Stretch BEFORE SilentAim/Aimbot so FOV check & MouseMoverel match ESP projection 1:1
+        local baseCameraCF = camera.CFrame
+        local stretchRatio = 1.0
+        local camCFModified = false
+        if baseCameraCF and baseCameraCF.GetComponents then
+            local bx, by, bz, r00, r01, r02, r10, r11, r12, r20, r21, r22 = baseCameraCF:GetComponents()
+            local upMag = math.sqrt(r01 * r01 + r11 * r11 + r21 * r21)
+            if upMag > 0.001 and math.abs(upMag - 1.0) > 0.002 then
+                r01, r11, r21 = r01 / upMag, r11 / upMag, r21 / upMag
+                baseCameraCF = CFrame.new(bx, by, bz, r00, r01, r02, r10, r11, r12, r20, r21, r22)
+            end
+            if ConfigState.ResolutionEnabled then
+                stretchRatio = math.clamp(ConfigState.CustomStretch or 0.75, 0.35, 1.35)
+                State.appliedStretchRatio = stretchRatio
+                camera.CFrame = CFrame.new(bx, by, bz, r00, r01 * stretchRatio, r02, r10, r11 * stretchRatio, r12, r20, r21 * stretchRatio, r22)
+            else
+                State.appliedStretchRatio = 1.0
+                if upMag > 0.001 and math.abs(upMag - 1.0) > 0.002 then
+                    camera.CFrame = baseCameraCF
+                end
+            end
+        else
+            State.appliedStretchRatio = 1.0
+        end
+
         if ConfigState.SilentAim and State.getUniversalSilentAimTarget then
             local okSilent, sPart, sPos = pcall(State.getUniversalSilentAimTarget, camera)
             if okSilent then
@@ -22311,6 +22381,7 @@ do
                 local camPos = camera.CFrame.Position
                 if (State.silentSnapPos - camPos).Magnitude > 0.2 then
                     camera.CFrame = CFrame.new(camPos, State.silentSnapPos)
+                    camCFModified = true
                 end
             else
                 State.silentSnapUntil = 0
@@ -22318,6 +22389,7 @@ do
                 if State.silentRestoreCF and not ConfigState.Aimbot then
                     local curPos = camera.CFrame.Position
                     camera.CFrame = CFrame.new(curPos) * (State.silentRestoreCF - State.silentRestoreCF.Position)
+                    camCFModified = true
                 end
                 State.silentRestoreCF = nil
             end
@@ -22410,12 +22482,14 @@ do
                             end
                         end
                     else
-                        -- Default: Camera CFrame
-                        local camGoal = CFrame.new(camera.CFrame.Position, targetPos)
+                        -- Default: Camera CFrame (lerp from unstretched baseCameraCF so Resolution Stretch never compounds)
+                        local srcCF = baseCameraCF or camera.CFrame
+                        local camGoal = CFrame.new(srcCF.Position, targetPos)
                         local expFactor = (rawSmooth >= 0.98 and not humanized)
                             and 1
                             or math.clamp(1 - math.exp(-(rawSmooth * 34) * safeDt), rawSmooth * 0.45, 1)
-                        camera.CFrame = camera.CFrame:Lerp(camGoal, expFactor)
+                        camera.CFrame = srcCF:Lerp(camGoal, expFactor)
+                        camCFModified = true
                         if not humanized and myHRP and not ConfigState.Spinbot and not ConfigState.AntiAim and not State.orbitingPlayerName then
                             local myPos = myHRP.Position
                             local flatTarget = Vector3.new(targetPos.X, myPos.Y, targetPos.Z)
@@ -22433,17 +22507,13 @@ do
             State.aimHumanLastTarget = nil
         end
 
-        -- Screen Resolution Stretch (Runs at RenderPriority.Camera + 1; never writes custom fields onto Camera userdata!)
-        if ConfigState.ResolutionEnabled then
-            local stretch = math.clamp(ConfigState.CustomStretch or 0.75, 0.35, 1.35)
-            State.appliedStretchRatio = stretch
+        -- Re-apply Screen Resolution Stretch if SilentSnap or Camera CFrame Aimbot wrote a fresh unstretched CFrame
+        if ConfigState.ResolutionEnabled and camCFModified then
             local cf = camera.CFrame
             if cf and cf.GetComponents then
                 local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = cf:GetComponents()
-                camera.CFrame = CFrame.new(x, y, z, r00, r01 * stretch, r02, r10, r11 * stretch, r12, r20, r21 * stretch, r22)
+                camera.CFrame = CFrame.new(x, y, z, r00, r01 * stretchRatio, r02, r10, r11 * stretchRatio, r12, r20, r21 * stretchRatio, r22)
             end
-        else
-            State.appliedStretchRatio = 1.0
         end
 
         if ConfigState.Crosshair then

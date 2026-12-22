@@ -14076,6 +14076,8 @@ do
                     if type(src) == "string" and #src > 100 then
                         local fn = loadstring(src)
                         if type(fn) == "function" then
+                            if type(g) == "table" then g.FatalityWtf_AutoLoad = true end
+                            if type(_G) == "table" then _G.FatalityWtf_AutoLoad = true end
                             pcall(fn)
                         end
                     end
