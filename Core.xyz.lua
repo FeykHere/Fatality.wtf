@@ -1135,6 +1135,17 @@ do
     OverlayContainer.Parent = ScreenGui
     UI.OverlayContainer = OverlayContainer
 
+    local OverlayProbe = Instance.new("Frame")
+    OverlayProbe.Name = "OverlayProbe"
+    OverlayProbe.Position = UDim2.fromOffset(0, 0)
+    OverlayProbe.Size = UDim2.fromOffset(100, 100)
+    OverlayProbe.BackgroundTransparency = 1
+    OverlayProbe.BorderSizePixel = 0
+    OverlayProbe.Active = false
+    OverlayProbe.ZIndex = 0
+    OverlayProbe.Parent = OverlayContainer
+    UI.OverlayProbe = OverlayProbe
+
     local HighlightContainer = Instance.new("Folder")
     HighlightContainer.Name = "Highlights"
     HighlightContainer.Parent = ScreenGui
@@ -7162,22 +7173,19 @@ local CORE_ESP_BODY_PARTS = {
 }
 
 local function getViewportOriginOffset(guiObj, vp)
-    if not guiObj then
-        return 0, 0
+    local probe = UI and UI.OverlayProbe
+    if probe and probe.Parent then
+        local pSize = probe.AbsoluteSize
+        local pPos = probe.AbsolutePosition
+        if pSize and pSize.X > 10 and pSize.Y > 10 then
+            return pPos.X, pPos.Y, 100 / pSize.X, 100 / pSize.Y
+        end
     end
-    local absSize = guiObj.AbsoluteSize
-    local absPos = guiObj.AbsolutePosition
-    if absSize and absSize.X > 0 and absSize.Y > 0 and (absSize.X < vp.X - 2 or absSize.Y < vp.Y - 2) then
-        local topInset = Vector2.zero
-        pcall(function()
-            local gs = game:GetService("GuiService")
-            if gs then
-                topInset = gs:GetGuiInset()
-            end
-        end)
-        return math.max(0, topInset.X + absPos.X), math.max(0, topInset.Y + absPos.Y)
+    local targetGui = guiObj or (UI and UI.ScreenGui)
+    if targetGui and targetGui.AbsolutePosition then
+        return targetGui.AbsolutePosition.X, targetGui.AbsolutePosition.Y, 1, 1
     end
-    return 0, 0
+    return 0, 0, 1, 1
 end
 
 local function collectCharacterBodyParts(char, hrp)
@@ -7731,7 +7739,8 @@ local function updateESP(camera, dt)
     local camUp = camCF.UpVector
     if camUp.Magnitude > 0.001 then camUp = camUp.Unit else camUp = Vector3.new(0, 1, 0) end
 
-    local ovOffX, ovOffY = getViewportOriginOffset(UI.ScreenGui, vp)
+    local ovOffX, ovOffY, invScaleX, invScaleY = getViewportOriginOffset(UI.ScreenGui, vp)
+    local ovVp = (invScaleX == 1 and invScaleY == 1) and vp or Vector2.new(vp.X * invScaleX, vp.Y * invScaleY)
 
     local maxEspDist = math.clamp(tonumber(ConfigState.MaxESPDistance) or 1500, 50, 5000)
     local wantToolTag = (ConfigState.ESPShowTool == true)
@@ -8099,7 +8108,7 @@ local function updateESP(camera, dt)
                                 for idx = 1, 8 do
                                     local worldCorner = (spinCF * CFrame.new(localCorners[idx])).Position
                                     local vpPt = camera:WorldToViewportPoint(worldCorner)
-                                    local v2 = Vector2.new(vpPt.X - ovOffX, vpPt.Y - ovOffY)
+                                    local v2 = Vector2.new((vpPt.X - ovOffX) * invScaleX, (vpPt.Y - ovOffY) * invScaleY)
                                     projectedCorners[idx] = v2
                                     local inFront = (vpPt.Z > 0.25)
                                     cornerFront[idx] = inFront
@@ -8128,7 +8137,7 @@ local function updateESP(camera, dt)
                                             local p1 = camera:WorldToViewportPoint(bpPos - camRight * rX + camUp * rY)
                                             local p2 = camera:WorldToViewportPoint(bpPos + camRight * rX - camUp * rY)
                                             if p1.Z > 0.25 then
-                                                local x1, y1 = p1.X - ovOffX, p1.Y - ovOffY
+                                                local x1, y1 = (p1.X - ovOffX) * invScaleX, (p1.Y - ovOffY) * invScaleY
                                                 if x1 < minX then minX = x1 end
                                                 if x1 > maxX then maxX = x1 end
                                                 if y1 < minY then minY = y1 end
@@ -8136,7 +8145,7 @@ local function updateESP(camera, dt)
                                                 validPartCount = validPartCount + 1
                                             end
                                             if p2.Z > 0.25 then
-                                                local x2, y2 = p2.X - ovOffX, p2.Y - ovOffY
+                                                local x2, y2 = (p2.X - ovOffX) * invScaleX, (p2.Y - ovOffY) * invScaleY
                                                 if x2 < minX then minX = x2 end
                                                 if x2 > maxX then maxX = x2 end
                                                 if y2 < minY then minY = y2 end
@@ -8166,7 +8175,7 @@ local function updateESP(camera, dt)
                                     for idx = 1, 4 do
                                         local vpPt = camera:WorldToViewportPoint(rectPts[idx])
                                         if vpPt.Z > 0.25 then
-                                            local vx, vy = vpPt.X - ovOffX, vpPt.Y - ovOffY
+                                            local vx, vy = (vpPt.X - ovOffX) * invScaleX, (vpPt.Y - ovOffY) * invScaleY
                                             if vx < minX then minX = vx end
                                             if vx > maxX then maxX = vx end
                                             if vy < minY then minY = vy end
@@ -8185,8 +8194,8 @@ local function updateESP(camera, dt)
                             end
 
                             if minX > maxX or minY > maxY or minX > 90000 then
-                                local cx = screenPos.X - ovOffX
-                                local cy = screenPos.Y - ovOffY
+                                local cx = (screenPos.X - ovOffX) * invScaleX
+                                local cy = (screenPos.Y - ovOffY) * invScaleY
                                 minX, maxX = cx - 2, cx + 2
                                 minY, maxY = cy - 3, cy + 3
                             else
@@ -8202,7 +8211,7 @@ local function updateESP(camera, dt)
                                 end
                             end
 
-                            boxValid = (maxX > minX and maxY > minY and minX < 90000 and maxX > -120 and minX < vp.X + 120 and maxY > -120 and minY < vp.Y + 120)
+                            boxValid = (maxX > minX and maxY > minY and minX < 90000 and maxX > -120 and minX < ovVp.X + 120 and maxY > -120 and minY < ovVp.Y + 120)
 
                             if tagData.ScreenTag then
                                 local showScreenTag = boxValid and ConfigState.ESP
@@ -8235,24 +8244,24 @@ local function updateESP(camera, dt)
                                     local tr = Vector2.new(maxX, minY)
                                     local br = Vector2.new(maxX, maxY)
                                     local bl = Vector2.new(minX, maxY)
-                                    drawLineFrame(boxLines[1], tl, tr, boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[2], tr, br, boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[3], br, bl, boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[4], bl, tl, boxCol, edgeThick, vp)
+                                    drawLineFrame(boxLines[1], tl, tr, boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[2], tr, br, boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[3], br, bl, boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[4], bl, tl, boxCol, edgeThick, ovVp)
                                     for i = 5, 12 do
                                         if boxLines[i].Visible then boxLines[i].Visible = false end
                                     end
                                 elseif espBoxMode == "Corner Box" then
                                     local cLen = math.clamp((maxX - minX) * 0.28, 2, 22)
                                     local cHei = math.clamp((maxY - minY) * 0.24, 2, 24)
-                                    drawLineFrame(boxLines[1], Vector2.new(minX, minY), Vector2.new(minX + cLen, minY), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[2], Vector2.new(minX, minY), Vector2.new(minX, minY + cHei), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[3], Vector2.new(maxX, minY), Vector2.new(maxX - cLen, minY), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[4], Vector2.new(maxX, minY), Vector2.new(maxX, minY + cHei), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[5], Vector2.new(minX, maxY), Vector2.new(minX + cLen, maxY), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[6], Vector2.new(minX, maxY), Vector2.new(minX, maxY - cHei), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[7], Vector2.new(maxX, maxY), Vector2.new(maxX - cLen, maxY), boxCol, edgeThick, vp)
-                                    drawLineFrame(boxLines[8], Vector2.new(maxX, maxY), Vector2.new(maxX, maxY - cHei), boxCol, edgeThick, vp)
+                                    drawLineFrame(boxLines[1], Vector2.new(minX, minY), Vector2.new(minX + cLen, minY), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[2], Vector2.new(minX, minY), Vector2.new(minX, minY + cHei), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[3], Vector2.new(maxX, minY), Vector2.new(maxX - cLen, minY), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[4], Vector2.new(maxX, minY), Vector2.new(maxX, minY + cHei), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[5], Vector2.new(minX, maxY), Vector2.new(minX + cLen, maxY), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[6], Vector2.new(minX, maxY), Vector2.new(minX, maxY - cHei), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[7], Vector2.new(maxX, maxY), Vector2.new(maxX - cLen, maxY), boxCol, edgeThick, ovVp)
+                                    drawLineFrame(boxLines[8], Vector2.new(maxX, maxY), Vector2.new(maxX, maxY - cHei), boxCol, edgeThick, ovVp)
                                     for i = 9, 12 do
                                         if boxLines[i].Visible then boxLines[i].Visible = false end
                                     end
@@ -8264,7 +8273,7 @@ local function updateESP(camera, dt)
                                                 local flowT = 0.5 + 0.5 * math.sin(espAnimClock * boxAnimSpd * 4.5 + eIdx * 0.4)
                                                 edgeCol = displayCol:Lerp(secondCol, flowT)
                                             end
-                                            drawLineFrame(boxLines[eIdx], projectedCorners[edge[1]], projectedCorners[edge[2]], edgeCol, edgeThick, vp)
+                                            drawLineFrame(boxLines[eIdx], projectedCorners[edge[1]], projectedCorners[edge[2]], edgeCol, edgeThick, ovVp)
                                         elseif boxLines[eIdx].Visible then
                                             boxLines[eIdx].Visible = false
                                         end
@@ -8275,8 +8284,8 @@ local function updateESP(camera, dt)
                                     local fillAnim = ConfigState.BoxFillAnimation or "None"
                                     local showFill = (fillAnim ~= "None" or ConfigState.BoxGlow == true) and (not use3DBox)
                                     if showFill then
-                                        local bw = math.clamp(maxX - minX, 4, vp.X * 1.5)
-                                        local bh = math.clamp(maxY - minY, 6, vp.Y * 1.5)
+                                        local bw = math.clamp(maxX - minX, 4, ovVp.X * 1.5)
+                                        local bh = math.clamp(maxY - minY, 6, ovVp.Y * 1.5)
                                         tagData.BoxFillFrame.Position = UDim2.fromOffset((minX + maxX) * 0.5, (minY + maxY) * 0.5)
                                         tagData.BoxFillFrame.Size = UDim2.fromOffset(bw, bh)
                                         tagData.BoxFillFrame.Visible = true
@@ -8378,9 +8387,9 @@ local function updateESP(camera, dt)
                                     local vpA = camera:WorldToViewportPoint(pair.PartA.Position)
                                     local vpB = camera:WorldToViewportPoint(pair.PartB.Position)
                                     if vpA.Z > 0.25 and vpB.Z > 0.25 then
-                                        local ptA = Vector2.new(vpA.X - ovOffX, vpA.Y - ovOffY)
-                                        local ptB = Vector2.new(vpB.X - ovOffX, vpB.Y - ovOffY)
-                                        drawLineFrame(sLine, ptA, ptB, skelCol, boneThick, vp)
+                                        local ptA = Vector2.new((vpA.X - ovOffX) * invScaleX, (vpA.Y - ovOffY) * invScaleY)
+                                        local ptB = Vector2.new((vpB.X - ovOffX) * invScaleX, (vpB.Y - ovOffY) * invScaleY)
+                                        drawLineFrame(sLine, ptA, ptB, skelCol, boneThick, ovVp)
                                         if bStroke then
                                             bStroke.Enabled = wantBoneOutline or (skelEffect == "Glow")
                                             bStroke.Color = (skelEffect == "Glow") and skelCol or Theme.Black
@@ -8416,8 +8425,8 @@ local function updateESP(camera, dt)
                                     if headVp.Z > 0.25 then
                                         local hRadiusWorld = math.max(headPart.Size.X, headPart.Size.Y, 1.0) * 0.55
                                         local hEdgeVp = camera:WorldToViewportPoint(hPos + camRight * hRadiusWorld)
-                                        local diamPx = math.clamp(math.abs(hEdgeVp.X - headVp.X) * 2, 4, 96)
-                                        tagData.HeadCircle.Position = UDim2.fromOffset(headVp.X - ovOffX, headVp.Y - ovOffY)
+                                        local diamPx = math.clamp(math.abs(hEdgeVp.X - headVp.X) * 2 * invScaleX, 4, 96)
+                                        tagData.HeadCircle.Position = UDim2.fromOffset((headVp.X - ovOffX) * invScaleX, (headVp.Y - ovOffY) * invScaleY)
                                         tagData.HeadCircle.Size = UDim2.fromOffset(diamPx, diamPx)
                                         if tagData.HeadCircleStroke then
                                             tagData.HeadCircleStroke.Color = skelCol
@@ -8445,8 +8454,8 @@ local function updateESP(camera, dt)
                         end
 
                         if ConfigState.HealthBarESP and boxValid then
-                            local boxW = math.clamp(maxX - minX, 4, vp.X * 1.5)
-                            local boxH = math.clamp(maxY - minY, 6, vp.Y * 1.5)
+                            local boxW = math.clamp(maxX - minX, 4, ovVp.X * 1.5)
+                            local boxH = math.clamp(maxY - minY, 6, ovVp.Y * 1.5)
                             local midX = (minX + maxX) * 0.5
                             local midY = (minY + maxY) * 0.5
                             local smoothFactor = math.clamp(1 - (tonumber(ConfigState.HealthSmoothing) or 0.15), 0.05, 1)
@@ -8566,16 +8575,16 @@ local function updateESP(camera, dt)
                         if ConfigState.Tracers then
                             local fromPos
                             if ConfigState.TracerOrigin == "Center" then
-                                fromPos = Vector2.new(vp.X * 0.5 - ovOffX, vp.Y * 0.5 - ovOffY)
+                                fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y * 0.5 - ovOffY) * invScaleY)
                             elseif ConfigState.TracerOrigin == "Bottom" then
-                                fromPos = Vector2.new(vp.X * 0.5 - ovOffX, vp.Y - ovOffY)
+                                fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y - ovOffY) * invScaleY)
                             else
-                                fromPos = Vector2.new(vp.X * 0.5 - ovOffX, -ovOffY)
+                                fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, -ovOffY * invScaleY)
                             end
                             local targetPt = boxValid
                                 and Vector2.new((minX + maxX) * 0.5, (minY + maxY) * 0.5)
-                                or Vector2.new(screenPos.X - ovOffX, screenPos.Y - ovOffY)
-                            drawLineFrame(tagData.Tracer, fromPos, targetPt, displayCol, 1.1, vp)
+                                or Vector2.new((screenPos.X - ovOffX) * invScaleX, (screenPos.Y - ovOffY) * invScaleY)
+                            drawLineFrame(tagData.Tracer, fromPos, targetPt, displayCol, 1.1, ovVp)
                         elseif tagData.Tracer.Visible then
                             tagData.Tracer.Visible = false
                         end
@@ -22093,21 +22102,8 @@ do
         end
 
         local camVp = camera.ViewportSize
-        local absSize = (UI.ScreenGui and UI.ScreenGui.AbsoluteSize) or camVp
-        local rootGuiOffset = (UI.ScreenGui and UI.ScreenGui.AbsolutePosition) or Vector2.zero
-        local adjX, adjY = 0, 0
-        if absSize.X > 0 and absSize.Y > 0 and (absSize.X < camVp.X - 2 or absSize.Y < camVp.Y - 2) then
-            local topInset = Vector2.zero
-            pcall(function()
-                local gs = game:GetService("GuiService")
-                if gs then
-                    topInset = gs:GetGuiInset()
-                end
-            end)
-            adjX = math.max(0, topInset.X + rootGuiOffset.X)
-            adjY = math.max(0, topInset.Y + rootGuiOffset.Y)
-        end
-        local vpCenterPos = UDim2.fromOffset(camVp.X * 0.5 - adjX, camVp.Y * 0.5 - adjY)
+        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset(UI.ScreenGui, camVp)
+        local vpCenterPos = UDim2.fromOffset((camVp.X * 0.5 - ovOffX) * invSX, (camVp.Y * 0.5 - ovOffY) * invSY)
         if UI.FovCircle and UI.FovCircle.Position ~= vpCenterPos then
             UI.FovCircle.Position = vpCenterPos
         end
@@ -22122,6 +22118,11 @@ do
             UI.FovCircle.Visible = ConfigState.ShowFOV
         end
         if UI.FovCircle.Visible and UI.FovOuterStroke then
+            local aimRad = tonumber(ConfigState.FOVRadius) or 85
+            local aimTargetSize = UDim2.fromOffset((aimRad * 2) * invSX, (aimRad * 2) * invSY)
+            if UI.FovCircle.Size ~= aimTargetSize then
+                UI.FovCircle.Size = aimTargetSize
+            end
             UI.FovOuterStroke.Thickness = 1.6 + 0.45 * math.sin(animClock * 4.2)
             local fovMode = ConfigState.FovVisualMode or "Still"
             local baseCol = ConfigState.FovColor or Theme.White
@@ -22175,7 +22176,10 @@ do
             end
             if showSilent and UI.SilentFovOuterStroke then
                 local rad = tonumber(ConfigState.SilentFOVRadius) or 135
-                UI.SilentFovCircle.Size = UDim2.fromOffset(rad * 2, rad * 2)
+                local silentTargetSize = UDim2.fromOffset((rad * 2) * invSX, (rad * 2) * invSY)
+                if UI.SilentFovCircle.Size ~= silentTargetSize then
+                    UI.SilentFovCircle.Size = silentTargetSize
+                end
                 local sMode = ConfigState.SilentFovVisualMode or "Still"
                 local sBaseCol = ConfigState.SilentFovColor or Color3.fromRGB(255, 90, 120)
                 if sMode == "Rainbow" then

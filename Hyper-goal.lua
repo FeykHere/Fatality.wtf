@@ -1110,6 +1110,15 @@ do
     ScreenGui.Name = "CoreXYZ_Universal"
     ScreenGui.ResetOnSpawn = false
     ScreenGui.IgnoreGuiInset = true
+    pcall(function()
+        if Enum.ScreenInsets then
+            ScreenGui.ScreenInsets = Enum.ScreenInsets.None
+        end
+        if Enum.SafeAreaCompatibility then
+            ScreenGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+        end
+        ScreenGui.ClipToDeviceSafeArea = false
+    end)
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     ScreenGui.Parent = guiParent
     UI.ScreenGui = ScreenGui
@@ -1124,6 +1133,17 @@ do
     OverlayContainer.ZIndex = 2
     OverlayContainer.Parent = ScreenGui
     UI.OverlayContainer = OverlayContainer
+
+    local OverlayProbe = Instance.new("Frame")
+    OverlayProbe.Name = "OverlayProbe"
+    OverlayProbe.Position = UDim2.fromOffset(0, 0)
+    OverlayProbe.Size = UDim2.fromOffset(100, 100)
+    OverlayProbe.BackgroundTransparency = 1
+    OverlayProbe.BorderSizePixel = 0
+    OverlayProbe.Active = false
+    OverlayProbe.ZIndex = 0
+    OverlayProbe.Parent = OverlayContainer
+    UI.OverlayProbe = OverlayProbe
 
     local HighlightContainer = Instance.new("Folder")
     HighlightContainer.Name = "Highlights"
@@ -5393,6 +5413,22 @@ local SKELETON_JOINTS = {
     { "RightUpperLeg", "RightLowerLeg", "Right Leg" },
 }
 
+local function getViewportOriginOffset()
+    local probe = UI and UI.OverlayProbe
+    if probe and probe.Parent then
+        local pSize = probe.AbsoluteSize
+        local pPos = probe.AbsolutePosition
+        if pSize and pSize.X > 10 and pSize.Y > 10 then
+            return pPos.X, pPos.Y, 100 / pSize.X, 100 / pSize.Y
+        end
+    end
+    local sg = UI and UI.ScreenGui
+    if sg and sg.AbsolutePosition then
+        return sg.AbsolutePosition.X, sg.AbsolutePosition.Y, 1, 1
+    end
+    return 0, 0, 1, 1
+end
+
 local function drawLineFrame(lineFrame, fromVec2, toVec2, color, thickness)
     local diff = toVec2 - fromVec2
     local dist = diff.Magnitude
@@ -5863,6 +5899,7 @@ local function updateESP(camera)
 
     espAnimClock = espAnimClock + 0.016
     local vp = camera.ViewportSize
+    local ovOffX, ovOffY, invScaleX, invScaleY = getViewportOriginOffset()
     local camPos = camera.CFrame.Position
     local wantFont = ESP_FONT_MAP[ConfigState.ESPTextFont or "Gotham"] or Enum.Font.GothamBold
     local wantTextSize = math.clamp(tonumber(ConfigState.ESPTextSize) or 12, 8, 24)
@@ -5976,7 +6013,7 @@ local function updateESP(camera)
                             tagData.ScreenTag.TextSize = wantTextSize
                             tagData.ScreenTag.TextStrokeTransparency = wantStrokeTrans
                             tagData.ScreenTag.TextColor3 = displayCol
-                            tagData.ScreenTag.Position = UDim2.fromOffset(screenPos.X, screenPos.Y - 38)
+                            tagData.ScreenTag.Position = UDim2.fromOffset((screenPos.X - ovOffX) * invScaleX, (screenPos.Y - ovOffY) * invScaleY - 38)
                         end
                         tagData.ScreenTag.Visible = showScreenTag
                     end
@@ -6044,7 +6081,7 @@ local function updateESP(camera)
                                 local scaledOffset = (breathScale ~= 1.0) and (offset * breathScale) or offset
                                 local worldCorner = (hrpCF * CFrame.new(scaledOffset)).Position
                                 local vpPt = camera:WorldToViewportPoint(worldCorner)
-                                local v2 = Vector2.new(vpPt.X, vpPt.Y)
+                                local v2 = Vector2.new((vpPt.X - ovOffX) * invScaleX, (vpPt.Y - ovOffY) * invScaleY)
                                 projectedCorners[idx] = v2
                                 if v2.X < minX then minX = v2.X end
                                 if v2.X > maxX then maxX = v2.X end
@@ -6198,8 +6235,8 @@ local function updateESP(camera)
                                 if pair and pair.PartA and pair.PartB and pair.PartA.Parent and pair.PartB.Parent then
                                     local vpA = camera:WorldToViewportPoint(pair.PartA.Position)
                                     local vpB = camera:WorldToViewportPoint(pair.PartB.Position)
-                                    local ptA = Vector2.new(vpA.X, vpA.Y)
-                                    local ptB = Vector2.new(vpB.X, vpB.Y)
+                                    local ptA = Vector2.new((vpA.X - ovOffX) * invScaleX, (vpA.Y - ovOffY) * invScaleY)
+                                    local ptB = Vector2.new((vpB.X - ovOffX) * invScaleX, (vpB.Y - ovOffY) * invScaleY)
                                     drawLineFrame(sLine, ptA, ptB, skelCol, boneThick)
                                     if bStroke then
                                         bStroke.Enabled = wantBoneOutline or (skelEffect == "Glow")
@@ -6228,8 +6265,8 @@ local function updateESP(camera)
                                 if wantHeadCircle and headPart and headPart.Parent then
                                     tagData.CachedHead = headPart
                                     local headVp = camera:WorldToViewportPoint(headPart.Position)
-                                    local headRadius = math.clamp(math.floor(420 / math.max(dist, 6)), 8, 36)
-                                    tagData.HeadCircle.Position = UDim2.fromOffset(headVp.X, headVp.Y)
+                                    local headRadius = math.clamp(math.floor((420 / math.max(dist, 6)) * invScaleX), 8, 36)
+                                    tagData.HeadCircle.Position = UDim2.fromOffset((headVp.X - ovOffX) * invScaleX, (headVp.Y - ovOffY) * invScaleY)
                                     tagData.HeadCircle.Size = UDim2.fromOffset(headRadius, headRadius)
                                     if tagData.HeadCircleStroke then
                                         tagData.HeadCircleStroke.Color = skelCol
@@ -6372,13 +6409,13 @@ local function updateESP(camera)
                         end
                         local fromPos
                         if ConfigState.TracerOrigin == "Center" then
-                            fromPos = Vector2.new(vp.X / 2, vp.Y / 2)
+                            fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y * 0.5 - ovOffY) * invScaleY)
                         elseif ConfigState.TracerOrigin == "Bottom" then
-                            fromPos = Vector2.new(vp.X / 2, vp.Y)
+                            fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y - ovOffY) * invScaleY)
                         else
-                            fromPos = Vector2.new(vp.X / 2, 0)
+                            fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, -ovOffY * invScaleY)
                         end
-                        drawLineFrame(tagData.Tracer, fromPos, Vector2.new(screenPos.X, screenPos.Y), ConfigState.TracerColor or displayCol, 1.2)
+                        drawLineFrame(tagData.Tracer, fromPos, Vector2.new((screenPos.X - ovOffX) * invScaleX, (screenPos.Y - ovOffY) * invScaleY), ConfigState.TracerColor or displayCol, 1.2)
                     else
                         if tagData.Tracer.Visible then
                             tagData.Tracer.Visible = false
@@ -16327,12 +16364,28 @@ do
             camera.FieldOfView = ConfigState.CamFOV
         end
 
+        local camVp = camera.ViewportSize
+        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset()
+        local vpCenterPos = UDim2.fromOffset((camVp.X * 0.5 - ovOffX) * invSX, (camVp.Y * 0.5 - ovOffY) * invSY)
+        if UI.FovCircle and UI.FovCircle.Position ~= vpCenterPos then
+            UI.FovCircle.Position = vpCenterPos
+        end
+        if UI.SilentFovCircle and UI.SilentFovCircle.Position ~= vpCenterPos then
+            UI.SilentFovCircle.Position = vpCenterPos
+        end
+        if UI.CrosshairContainer and UI.CrosshairContainer.Position ~= vpCenterPos then
+            UI.CrosshairContainer.Position = vpCenterPos
+        end
+
         if UI.FovCircle.Visible ~= ConfigState.ShowFOV then
             UI.FovCircle.Visible = ConfigState.ShowFOV
         end
         if UI.FovCircle.Visible and UI.FovOuterStroke then
             local aimRad = tonumber(ConfigState.FOVRadius) or 180
-            UI.FovCircle.Size = UDim2.fromOffset(aimRad * 2, aimRad * 2)
+            local aimSize = UDim2.fromOffset((aimRad * 2) * invSX, (aimRad * 2) * invSY)
+            if UI.FovCircle.Size ~= aimSize then
+                UI.FovCircle.Size = aimSize
+            end
             UI.FovOuterStroke.Thickness = 1.6 + 0.45 * math.sin(animClock * 4.2)
             local fovMode = ConfigState.FovVisualMode or "Still"
             local baseCol = ConfigState.FovColor or Theme.White
