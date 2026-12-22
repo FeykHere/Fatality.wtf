@@ -1148,7 +1148,27 @@ do
 
     ScreenGui.Parent = guiParent
 
-    -- Dedicated un-inset ScreenGui for ESP + FOV Circle + Crosshair so executor getHui() ScreenGuis never impose TopBar inset
+    -- Drawing API Detection (Renders in raw hardware viewport space: zero GuiInset, notch, or UIScale drift)
+    local canUseDrawing = false
+    do
+        local okDraw, drawReady = pcall(function()
+            if type(Drawing) == "table" and type(Drawing.new) == "function" then
+                local probeCircle = Drawing.new("Circle")
+                probeCircle.Visible = false
+                if type(probeCircle.Remove) == "function" then
+                    probeCircle:Remove()
+                elseif type(probeCircle.Destroy) == "function" then
+                    probeCircle:Destroy()
+                end
+                return true
+            end
+            return false
+        end)
+        canUseDrawing = (okDraw and drawReady == true)
+    end
+    State.canUseDrawing = canUseDrawing
+
+    -- Dedicated un-inset top-level ScreenGui for Crosshair & ScreenGui fallback (prefers CoreGui directly so gethui ScreenGuis never impose inset)
     local OverlayScreenGui = Instance.new("ScreenGui")
     OverlayScreenGui.Name = "CoreXYZ_OverlayGui"
     OverlayScreenGui.ResetOnSpawn = false
@@ -1165,19 +1185,17 @@ do
     OverlayScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     OverlayScreenGui.DisplayOrder = 2147483640
     local overlayGuiRoot = nil
-    if not ancestorSG then
+    local okCoreOverlay = pcall(function()
+        if CoreGui then
+            OverlayScreenGui.Parent = CoreGui
+        end
+    end)
+    if okCoreOverlay and OverlayScreenGui.Parent then
+        overlayGuiRoot = OverlayScreenGui
+    end
+    if not overlayGuiRoot and not ancestorSG then
         local okSelf = pcall(function() OverlayScreenGui.Parent = guiParent end)
         if okSelf and OverlayScreenGui.Parent then
-            overlayGuiRoot = OverlayScreenGui
-        end
-    end
-    if not overlayGuiRoot then
-        local okCore = pcall(function()
-            if CoreGui then
-                OverlayScreenGui.Parent = CoreGui
-            end
-        end)
-        if okCore and OverlayScreenGui.Parent then
             overlayGuiRoot = OverlayScreenGui
         end
     end
@@ -1230,12 +1248,60 @@ do
     OverlayProbe.Parent = OverlayContainer
     UI.OverlayProbe = OverlayProbe
 
+    local OverlayScaleProbe = Instance.new("Frame")
+    OverlayScaleProbe.Name = "OverlayScaleProbe"
+    OverlayScaleProbe.Position = UDim2.fromOffset(0, 0)
+    OverlayScaleProbe.Size = UDim2.fromOffset(100, 100)
+    OverlayScaleProbe.BackgroundTransparency = 1
+    OverlayScaleProbe.BorderSizePixel = 0
+    OverlayScaleProbe.Active = false
+    OverlayScaleProbe.ZIndex = 0
+    OverlayScaleProbe.Parent = OverlayContainer
+    UI.OverlayScaleProbe = OverlayScaleProbe
+
     local HighlightContainer = Instance.new("Folder")
     HighlightContainer.Name = "Highlights"
     HighlightContainer.Parent = ScreenGui
     UI.HighlightContainer = HighlightContainer
 
-    -- Live-Animated Single-Ring FOV Circle (No Tick Markers)
+    -- Drawing API FOV Rings (Primary: zero inset/notch drift) + ScreenGui FOV Rings (Fallback when Drawing unavailable)
+    local function createDrawingFovRing(zIndex)
+        if not canUseDrawing then
+            return nil
+        end
+        local okRing, ring = pcall(function()
+            local c = Drawing.new("Circle")
+            c.Visible = false
+            c.Filled = false
+            c.NumSides = 72
+            c.Thickness = 1.8
+            c.Transparency = 1
+            c.Color = Color3.fromRGB(255, 255, 255)
+            c.Radius = 85
+            pcall(function() c.ZIndex = zIndex or 5 end)
+            local segs = {}
+            local segCount = 48
+            for i = 1, segCount do
+                local ln = Drawing.new("Line")
+                ln.Visible = false
+                ln.Thickness = 1.8
+                ln.Transparency = 1
+                ln.Color = Color3.fromRGB(255, 255, 255)
+                pcall(function() ln.ZIndex = zIndex or 5 end)
+                segs[i] = ln
+            end
+            return {
+                Circle = c,
+                Segments = segs,
+                SegCount = segCount,
+            }
+        end)
+        return okRing and ring or nil
+    end
+
+    UI.DrawingFov = createDrawingFovRing(5)
+    UI.DrawingSilentFov = createDrawingFovRing(5)
+
     local FovCircle = Instance.new("Frame")
     FovCircle.Name = "FOVCircle"
     FovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -7256,42 +7322,73 @@ local CORE_ESP_BODY_PARTS = {
     "RightUpperLeg", "RightLowerLeg", "RightFoot", "Right Leg",
 }
 
-local function getViewportOriginOffset(guiObj, vp)
+-- Single source of truth for FOV Circle, Aimbot, and Silent Aim center in raw viewport pixels
+local function getAimOrigin(camera)
+    local vp = camera.ViewportSize
+    local behavior = nil
+    pcall(function()
+        behavior = UserInputService.MouseBehavior
+    end)
+    local mouseEnabled = false
+    pcall(function()
+        mouseEnabled = (UserInputService.MouseEnabled == true)
+    end)
+    local mouseAimMode = (ConfigState.AimbotMode == "MouseMoverel" or ConfigState.AimbotMode == "MouseMoveAbs")
+        or (ConfigState.SilentAim and (ConfigState.SilentMethod == "Mouse.Hit" or ConfigState.SilentMethod == "Mouse.Target"))
+    if mouseEnabled and mouseAimMode and behavior == Enum.MouseBehavior.Default then
+        local okLoc, mPos = pcall(UserInputService.GetMouseLocation, UserInputService)
+        if okLoc and typeof(mPos) == "Vector2" then
+            return mPos
+        end
+    end
+    return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+end
+State.getAimOrigin = getAimOrigin
+
+-- Self-calibrating Viewport-to-ScreenGui transform for Crosshair & ScreenGui fallback (no inset/notch guessing)
+local function getOverlayTransform(camera)
     local probe = UI and UI.OverlayProbe
-    local refGui = (probe and probe.Parent) and probe or (UI and UI.OverlayContainer) or guiObj or (UI and UI.OverlayScreenGui) or (UI and UI.ScreenGui)
-    local ox, oy = 0, 0
-    local absSize = refGui and refGui.AbsoluteSize
-    local hasValidSize = (absSize and absSize.X > 10 and absSize.Y > 10)
-    if not hasValidSize then
+    local scaleProbe = UI and UI.OverlayScaleProbe
+    if not (probe and probe.Parent and probe.AbsoluteSize and probe.AbsoluteSize.X > 10 and probe.AbsoluteSize.Y > 10) then
         return 0, 0, 1, 1
     end
-
-    -- Check strictly positive AbsolutePosition first (in case an ancestor shifts the overlay down even at full size).
-    -- Never use negative AbsolutePosition (-58/-36), which Roblox reports when IgnoreGuiInset = true is working properly.
-    if refGui and refGui.AbsolutePosition then
-        local pPos = refGui.AbsolutePosition
-        if pPos.X >= 0.5 then
-            ox = pPos.X
-        end
-        if pPos.Y >= 0.5 then
-            oy = pPos.Y
-        end
-    end
-
-    if vp and vp.X > 0 and vp.Y > 0 and (absSize.X < (vp.X - 2) or absSize.Y < (vp.Y - 2)) then
-        local okInset, tl, br = pcall(function()
-            return GuiService and GuiService:GetGuiInset()
+    local ox, oy = 0, 0
+    if camera then
+        local okProj, gx, gy = pcall(function()
+            local camCF = camera.CFrame
+            local sample = camCF.Position + camCF.LookVector * 10
+            local vpPt = camera:WorldToViewportPoint(sample)
+            local scPt = camera:WorldToScreenPoint(sample)
+            return vpPt.X - scPt.X, vpPt.Y - scPt.Y
         end)
-        local brX = (okInset and br and br.X) or 0
-        local brY = (okInset and br and br.Y) or 0
-        if ox == 0 and absSize.X < (vp.X - brX - 2) then
-            ox = (okInset and tl and tl.X > 0) and tl.X or ((vp.X - absSize.X) * 0.5)
-        end
-        if oy == 0 and absSize.Y < (vp.Y - brY - 2) then
-            oy = (okInset and tl and tl.Y > 0) and tl.Y or (vp.Y - absSize.Y - brY)
+        local pPos = probe.AbsolutePosition
+        if okProj and gx and gy and pPos then
+            ox = pPos.X + gx
+            oy = pPos.Y + gy
+        elseif pPos then
+            local okInset, tl = pcall(function()
+                return GuiService and GuiService:GetGuiInset()
+            end)
+            local tlX = (okInset and tl and tl.X) or 0
+            local tlY = (okInset and tl and tl.Y) or 0
+            ox = pPos.X + tlX
+            oy = pPos.Y + tlY
         end
     end
-    return ox, oy, 1, 1
+    local invSX, invSY = 1, 1
+    if scaleProbe and scaleProbe.Parent and scaleProbe.AbsoluteSize then
+        local ss = scaleProbe.AbsoluteSize
+        if ss.X > 1 and ss.Y > 1 then
+            invSX = 100 / ss.X
+            invSY = 100 / ss.Y
+        end
+    end
+    return ox, oy, invSX, invSY
+end
+
+local function getViewportOriginOffset(guiObj, vp)
+    local cam = workspace and workspace.CurrentCamera
+    return getOverlayTransform(cam)
 end
 
 local function collectCharacterBodyParts(char, hrp)
@@ -7305,6 +7402,25 @@ local function collectCharacterBodyParts(char, hrp)
         if direct and direct:IsA("BasePart") and not seen[direct] then
             seen[direct] = true
             table.insert(parts, direct)
+        end
+    end
+    if #parts < 2 then
+        local hrpPos = hrp and hrp.Parent and hrp.Position
+        for _, desc in ipairs(char:GetDescendants()) do
+            if desc:IsA("BasePart") and not seen[desc] and desc ~= hrp then
+                local ancAcc = desc:FindFirstAncestorOfClass("Accessory")
+                local ancTool = desc:FindFirstAncestorOfClass("Tool")
+                if not ancAcc and not ancTool then
+                    local sz = desc.Size
+                    if sz.X <= 7 and sz.Y <= 7 and sz.Z <= 7 and (not hrpPos or (desc.Position - hrpPos).Magnitude <= 9.0) then
+                        seen[desc] = true
+                        table.insert(parts, desc)
+                        if #parts >= 18 then
+                            break
+                        end
+                    end
+                end
+            end
         end
     end
     if #parts == 0 and hrp and hrp.Parent then
@@ -7364,6 +7480,267 @@ local ESP_FONT_MAP = {
     ["Arcade"] = Enum.Font.Arcade or Enum.Font.Code,
     ["SciFi"] = Enum.Font.SciFi or Enum.Font.GothamBold,
 }
+
+local DRAWING_FONT_MAP = {}
+pcall(function()
+    if type(Drawing) == "table" and type(Drawing.Fonts) == "table" then
+        local f = Drawing.Fonts
+        DRAWING_FONT_MAP["Gotham"] = f.UI or 0
+        DRAWING_FONT_MAP["GothamBold"] = f.UI or 0
+        DRAWING_FONT_MAP["Code"] = f.Monospace or f.Plex or 3
+        DRAWING_FONT_MAP["SourceSans"] = f.System or 1
+        DRAWING_FONT_MAP["Ubuntu"] = f.Plex or f.UI or 2
+        DRAWING_FONT_MAP["Arcade"] = f.Monospace or 3
+        DRAWING_FONT_MAP["SciFi"] = f.Plex or 2
+    end
+end)
+
+local function safeRemoveDrawing(obj)
+    if not obj then return end
+    pcall(function() obj.Visible = false end)
+    pcall(function()
+        if type(obj.Remove) == "function" then
+            obj:Remove()
+        elseif type(obj.Destroy) == "function" then
+            obj:Destroy()
+        end
+    end)
+end
+
+local function createDrawingLine(thickness, zIndex)
+    local ln = Drawing.new("Line")
+    ln.Visible = false
+    ln.Thickness = thickness or 1.2
+    ln.Transparency = 1
+    ln.Color = Color3.fromRGB(255, 255, 255)
+    pcall(function() ln.ZIndex = zIndex or 4 end)
+    return ln
+end
+
+local function createDrawingSquare(filled, thickness, zIndex)
+    local sq = Drawing.new("Square")
+    sq.Visible = false
+    sq.Filled = filled == true
+    sq.Thickness = thickness or 1
+    sq.Transparency = 1
+    sq.Color = Color3.fromRGB(255, 255, 255)
+    pcall(function() sq.ZIndex = zIndex or 4 end)
+    return sq
+end
+
+local function createDrawingCircle(filled, numSides, thickness, zIndex)
+    local c = Drawing.new("Circle")
+    c.Visible = false
+    c.Filled = filled == true
+    c.NumSides = numSides or 20
+    c.Thickness = thickness or 1.5
+    c.Transparency = 1
+    c.Radius = 4
+    c.Color = Color3.fromRGB(255, 255, 255)
+    pcall(function() c.ZIndex = zIndex or 5 end)
+    return c
+end
+
+local function createDrawingText(size, zIndex)
+    local t = Drawing.new("Text")
+    t.Visible = false
+    t.Center = true
+    t.Outline = true
+    t.OutlineColor = Color3.fromRGB(0, 0, 0)
+    t.Size = size or 13
+    t.Transparency = 1
+    t.Color = Color3.fromRGB(255, 255, 255)
+    pcall(function() t.ZIndex = zIndex or 6 end)
+    return t
+end
+
+local function createPlayerDrawingPool()
+    if not State.canUseDrawing then
+        return nil
+    end
+    local okPool, pool = pcall(function()
+        local boxLines = {}
+        for i = 1, 12 do
+            boxLines[i] = createDrawingLine(1.3, 4)
+        end
+        local skelOutlines = {}
+        local skelLines = {}
+        local jointDots = {}
+        for i = 1, #SKELETON_JOINTS do
+            skelOutlines[i] = createDrawingLine(3.2, 4)
+            skelOutlines[i].Color = Color3.fromRGB(0, 0, 0)
+            skelLines[i] = createDrawingLine(1.8, 5)
+            jointDots[i] = createDrawingCircle(true, 10, 1, 6)
+        end
+        return {
+            BoxFill = createDrawingSquare(true, 0, 2),
+            BoxGlow = createDrawingSquare(false, 4, 3),
+            BoxOutline = createDrawingSquare(false, 3, 3),
+            Box2D = createDrawingSquare(false, 1.4, 4),
+            BoxLines = boxLines,
+            SkelOutlines = skelOutlines,
+            SkelLines = skelLines,
+            JointDots = jointDots,
+            HeadCircle = createDrawingCircle(false, 24, 1.5, 6),
+            HealthOutline = createDrawingSquare(true, 0, 4),
+            HealthBg = createDrawingSquare(true, 0, 5),
+            HealthFill = createDrawingSquare(true, 0, 6),
+            HealthText = createDrawingText(11, 7),
+            NameTag = createDrawingText(13, 7),
+            Tracer = createDrawingLine(1.2, 3),
+        }
+    end)
+    return okPool and pool or nil
+end
+
+local function hidePlayerDrawingPool(pool)
+    if not pool then return end
+    if pool.BoxFill and pool.BoxFill.Visible then pool.BoxFill.Visible = false end
+    if pool.BoxGlow and pool.BoxGlow.Visible then pool.BoxGlow.Visible = false end
+    if pool.BoxOutline and pool.BoxOutline.Visible then pool.BoxOutline.Visible = false end
+    if pool.Box2D and pool.Box2D.Visible then pool.Box2D.Visible = false end
+    if pool.BoxLines then
+        for i = 1, #pool.BoxLines do
+            if pool.BoxLines[i].Visible then pool.BoxLines[i].Visible = false end
+        end
+    end
+    if pool.SkelOutlines then
+        for i = 1, #pool.SkelOutlines do
+            if pool.SkelOutlines[i].Visible then pool.SkelOutlines[i].Visible = false end
+        end
+    end
+    if pool.SkelLines then
+        for i = 1, #pool.SkelLines do
+            if pool.SkelLines[i].Visible then pool.SkelLines[i].Visible = false end
+        end
+    end
+    if pool.JointDots then
+        for i = 1, #pool.JointDots do
+            if pool.JointDots[i].Visible then pool.JointDots[i].Visible = false end
+        end
+    end
+    if pool.HeadCircle and pool.HeadCircle.Visible then pool.HeadCircle.Visible = false end
+    if pool.HealthOutline and pool.HealthOutline.Visible then pool.HealthOutline.Visible = false end
+    if pool.HealthBg and pool.HealthBg.Visible then pool.HealthBg.Visible = false end
+    if pool.HealthFill and pool.HealthFill.Visible then pool.HealthFill.Visible = false end
+    if pool.HealthText and pool.HealthText.Visible then pool.HealthText.Visible = false end
+    if pool.NameTag and pool.NameTag.Visible then pool.NameTag.Visible = false end
+    if pool.Tracer and pool.Tracer.Visible then pool.Tracer.Visible = false end
+end
+
+local function destroyPlayerDrawingPool(pool)
+    if not pool then return end
+    hidePlayerDrawingPool(pool)
+    safeRemoveDrawing(pool.BoxFill)
+    safeRemoveDrawing(pool.BoxGlow)
+    safeRemoveDrawing(pool.BoxOutline)
+    safeRemoveDrawing(pool.Box2D)
+    if pool.BoxLines then
+        for i = 1, #pool.BoxLines do safeRemoveDrawing(pool.BoxLines[i]) end
+    end
+    if pool.SkelOutlines then
+        for i = 1, #pool.SkelOutlines do safeRemoveDrawing(pool.SkelOutlines[i]) end
+    end
+    if pool.SkelLines then
+        for i = 1, #pool.SkelLines do safeRemoveDrawing(pool.SkelLines[i]) end
+    end
+    if pool.JointDots then
+        for i = 1, #pool.JointDots do safeRemoveDrawing(pool.JointDots[i]) end
+    end
+    safeRemoveDrawing(pool.HeadCircle)
+    safeRemoveDrawing(pool.HealthOutline)
+    safeRemoveDrawing(pool.HealthBg)
+    safeRemoveDrawing(pool.HealthFill)
+    safeRemoveDrawing(pool.HealthText)
+    safeRemoveDrawing(pool.NameTag)
+    safeRemoveDrawing(pool.Tracer)
+end
+
+local function destroyDrawingFovRing(ring)
+    if not ring then return end
+    safeRemoveDrawing(ring.Circle)
+    if ring.Segments then
+        for i = 1, #ring.Segments do
+            safeRemoveDrawing(ring.Segments[i])
+        end
+    end
+end
+
+local function updateDrawingFovRing(ring, visible, center, radius, mode, baseCol, edgeCol, clockTime, hueOffset)
+    if not ring then return end
+    if not visible then
+        if ring.Circle and ring.Circle.Visible then ring.Circle.Visible = false end
+        if ring.Segments then
+            for i = 1, #ring.Segments do
+                if ring.Segments[i].Visible then ring.Segments[i].Visible = false end
+            end
+        end
+        return
+    end
+
+    local m = mode or "Still"
+    local isGradient = (m == "Gradient" or m == "Gradiant")
+    if isGradient and ring.Segments then
+        if ring.Circle and ring.Circle.Visible then ring.Circle.Visible = false end
+        local n = ring.SegCount or #ring.Segments
+        local rotOffset = (clockTime * 1.4)
+        local step = (math.pi * 2) / n
+        for i = 1, n do
+            local a1 = rotOffset + (i - 1) * step
+            local a2 = rotOffset + i * step
+            local ln = ring.Segments[i]
+            local blend = 0.5 + 0.5 * math.cos(((i - 1) / n) * math.pi * 2)
+            ln.From = Vector2.new(center.X + math.cos(a1) * radius, center.Y + math.sin(a1) * radius)
+            ln.To = Vector2.new(center.X + math.cos(a2) * radius, center.Y + math.sin(a2) * radius)
+            ln.Color = edgeCol:Lerp(baseCol, blend)
+            ln.Thickness = 1.8
+            ln.Visible = true
+        end
+    else
+        if ring.Segments then
+            for i = 1, #ring.Segments do
+                if ring.Segments[i].Visible then ring.Segments[i].Visible = false end
+            end
+        end
+        local c = ring.Circle
+        if c then
+            c.Position = center
+            c.Radius = radius
+            if m == "Rainbow" then
+                c.Color = hsvToColor3(((clockTime * 0.45) + (hueOffset or 0)) % 1, 0.9, 1)
+                c.Thickness = 1.6 + 0.4 * math.sin(clockTime * 4.2)
+            elseif m == "Pulse" then
+                local pulseAlpha = 0.4 + 0.6 * (0.5 + 0.5 * math.sin(clockTime * 5.0))
+                local darkCol = Color3.new(baseCol.R * 0.25, baseCol.G * 0.25, baseCol.B * 0.25)
+                c.Color = darkCol:Lerp(baseCol, pulseAlpha)
+                c.Thickness = 1.3 + 1.2 * pulseAlpha
+            else
+                c.Color = baseCol
+                c.Thickness = 1.8
+            end
+            c.Visible = true
+        end
+    end
+end
+
+local function projectClippedSegment(camera, camPos, camLook, worldA, worldB)
+    local nearZ = 0.15
+    local depthA = (worldA - camPos):Dot(camLook)
+    local depthB = (worldB - camPos):Dot(camLook)
+    if depthA < nearZ and depthB < nearZ then
+        return nil, nil, false
+    end
+    if depthA < nearZ then
+        local t = (nearZ - depthA) / math.max(depthB - depthA, 0.0001)
+        worldA = worldA:Lerp(worldB, t)
+    elseif depthB < nearZ then
+        local t = (nearZ - depthB) / math.max(depthA - depthB, 0.0001)
+        worldB = worldB:Lerp(worldA, t)
+    end
+    local vpA = camera:WorldToViewportPoint(worldA)
+    local vpB = camera:WorldToViewportPoint(worldB)
+    return Vector2.new(vpA.X, vpA.Y), Vector2.new(vpB.X, vpB.Y), true
+end
 
 local function create3DOverlayGui()
     local folder = Instance.new("Frame")
@@ -7567,10 +7944,13 @@ local function preallocatePlayerESP(player)
     line.Parent = UI.OverlayContainer
 
     local ov3D, bLines, sLines, hbBg, hbFill, screenTag, extraESP = create3DOverlayGui()
+    local drawPool = createPlayerDrawingPool()
 
     local preallocCorners = {}
+    local preallocWorldCorners = {}
     for i = 1, 8 do
         preallocCorners[i] = Vector2.zero
+        preallocWorldCorners[i] = Vector3.zero
     end
 
     local tagData = {
@@ -7579,6 +7959,8 @@ local function preallocatePlayerESP(player)
         ScreenTag = screenTag,
         Tracer = line,
         Overlay3D = ov3D,
+        DrawingPool = drawPool,
+        WorldCorners = preallocWorldCorners,
         Box3DLines = bLines,
         SkeletonLines = sLines,
         BoneStrokes = extraESP.BoneStrokes,
@@ -7645,6 +8027,9 @@ local function hidePlayerESP(player)
     local data = State.espObjects[player]
     if not data then
         return
+    end
+    if data.DrawingPool then
+        hidePlayerDrawingPool(data.DrawingPool)
     end
     if data.Billboard and (data.Billboard.Enabled or data.Billboard.Adornee ~= nil) then
         data.Billboard.Enabled = false
@@ -7742,6 +8127,10 @@ local function releasePlayerESP(player)
         return
     end
     hidePlayerESP(player)
+    if data.DrawingPool then
+        destroyPlayerDrawingPool(data.DrawingPool)
+        data.DrawingPool = nil
+    end
     if data.Billboard then
         pcall(function() data.Billboard:Destroy() end)
     end
@@ -7842,20 +8231,28 @@ local function updateESP(camera, dt)
     local camPos = camCF.Position
     local camRight = camCF.RightVector
     if camRight.Magnitude > 0.001 then camRight = camRight.Unit else camRight = Vector3.new(1, 0, 0) end
-    local camUp = camCF.UpVector
-    if camUp.Magnitude > 0.001 then camUp = camUp.Unit else camUp = Vector3.new(0, 1, 0) end
+    local camLook = camCF.LookVector
+    if camLook.Magnitude > 0.001 then camLook = camLook.Unit else camLook = Vector3.new(0, 0, -1) end
 
-    local ovOffX, ovOffY, invScaleX, invScaleY = getViewportOriginOffset(UI.OverlayContainer or UI.ScreenGui, vp)
+    local useDrawing = (State.canUseDrawing == true)
+    local ovOffX, ovOffY, invScaleX, invScaleY = 0, 0, 1, 1
+    if not useDrawing then
+        ovOffX, ovOffY, invScaleX, invScaleY = getOverlayTransform(camera)
+    end
     local ovVp = (invScaleX == 1 and invScaleY == 1) and vp or Vector2.new(vp.X * invScaleX, vp.Y * invScaleY)
+    local aimOrigin = getAimOrigin(camera)
 
     local maxEspDist = math.clamp(tonumber(ConfigState.MaxESPDistance) or 1500, 50, 5000)
     local wantToolTag = (ConfigState.ESPShowTool == true)
     local wantVisCheck = (ConfigState.ESPVisibleCheck == true)
     local visColor = ConfigState.ESPVisibleColor or Color3.fromRGB(90, 255, 130)
     local hidColor = ConfigState.ESPHiddenColor or Color3.fromRGB(255, 70, 70)
-    local wantFont = ESP_FONT_MAP[ConfigState.ESPTextFont or "Gotham"] or Enum.Font.GothamBold
+    local fontKey = ConfigState.ESPTextFont or "Gotham"
+    local wantFont = ESP_FONT_MAP[fontKey] or Enum.Font.GothamBold
+    local wantDrawFont = DRAWING_FONT_MAP[fontKey] or 0
     local wantTextSize = math.clamp(tonumber(ConfigState.ESPTextSize) or 12, 8, 24)
-    local wantStrokeTrans = (ConfigState.ESPTextOutline ~= false) and 0.15 or 1
+    local wantTextOutline = (ConfigState.ESPTextOutline ~= false)
+    local wantStrokeTrans = wantTextOutline and 0.15 or 1
     local nameTypeMode = ConfigState.ESPNameType or "Display Name"
 
     if wantVisCheck then
@@ -7894,7 +8291,7 @@ local function updateESP(camera, dt)
                     Key = botChar,
                     Character = botChar,
                     Humanoid = botHum,
-                    Name = tostring(botChar.Name),
+                    Name = botDisp,
                     DisplayName = botDisp,
                     TeamColor = nil,
                     Allowed = passesNPCTeamCheck(botChar),
@@ -7904,11 +8301,12 @@ local function updateESP(camera, dt)
         end
     end
 
-    -- Release ESP pools for dead/despawned NPCs or when TargetNPCs is turned off
     for key in pairs(State.espObjects) do
-        if typeof(key) == "Instance" and not key:IsA("Player") then
-            if not ConfigState.TargetNPCs or not activeNPCKeys[key] or not key.Parent then
+        if typeof(key) == "Instance" and key:IsA("Model") and not activeNPCKeys[key] then
+            if State.deadModelBlacklist[key] or not key.Parent then
                 releasePlayerESP(key)
+            else
+                hidePlayerESP(key)
             end
         end
     end
@@ -7923,7 +8321,6 @@ local function updateESP(camera, dt)
             if not char or not target.Allowed then
                 hidePlayerESP(entityKey)
             else
-                -- Self-healing character & part cache: supports standard rigs, nested sub-model FPS rigs, and Humanoid/attribute health proxies
                 local hrp = tagData.CachedHRP
                 local hum = target.Humanoid or tagData.CachedHum
                 if tagData.CachedChar ~= char
@@ -7993,7 +8390,6 @@ local function updateESP(camera, dt)
                             tagData.CachedTorso = torsoPartRef
                         end
 
-                        -- Periodically refresh body part cache if character limbs streamed in late
                         local bodyParts = tagData.CachedBodyParts
                         if (not bodyParts or #bodyParts < 4) and (nowClock - (tagData.LastPartsScanAt or 0)) >= 0.45 then
                             bodyParts = collectCharacterBodyParts(char, hrp)
@@ -8015,595 +8411,264 @@ local function updateESP(camera, dt)
                                 isFront = true
                             end
                         end
+
+                        -- Compute live character-space OBB bounds from all limbs (accounts for crouch, jump, prone, ragdoll, custom rigs)
+                        local hrpCF = hrp.CFrame
+                        local lMinX, lMinY, lMinZ = -1.55, -2.85, -1.0
+                        local lMaxX, lMaxY, lMaxZ = 1.55, 2.55, 1.0
+                        if bodyParts and #bodyParts > 0 then
+                            local aMinX, aMinY, aMinZ = 999, 999, 999
+                            local aMaxX, aMaxY, aMaxZ = -999, -999, -999
+                            local usedParts = 0
+                            for _, bp in ipairs(bodyParts) do
+                                if bp and bp.Parent then
+                                    local relCF = hrpCF:ToObjectSpace(bp.CFrame)
+                                    local relPos = relCF.Position
+                                    if relPos.Magnitude <= 9.0 then
+                                        local hs = bp.Size * 0.5
+                                        local ex = math.abs(relCF.RightVector.X) * hs.X + math.abs(relCF.UpVector.X) * hs.Y + math.abs(relCF.LookVector.X) * hs.Z
+                                        local ey = math.abs(relCF.RightVector.Y) * hs.X + math.abs(relCF.UpVector.Y) * hs.Y + math.abs(relCF.LookVector.Y) * hs.Z
+                                        local ez = math.abs(relCF.RightVector.Z) * hs.X + math.abs(relCF.UpVector.Z) * hs.Y + math.abs(relCF.LookVector.Z) * hs.Z
+                                        aMinX = math.min(aMinX, relPos.X - ex)
+                                        aMaxX = math.max(aMaxX, relPos.X + ex)
+                                        aMinY = math.min(aMinY, relPos.Y - ey)
+                                        aMaxY = math.max(aMaxY, relPos.Y + ey)
+                                        aMinZ = math.min(aMinZ, relPos.Z - ez)
+                                        aMaxZ = math.max(aMaxZ, relPos.Z + ez)
+                                        usedParts = usedParts + 1
+                                    end
+                                end
+                            end
+                            if usedParts >= 1 and aMaxX > aMinX and aMaxY > aMinY then
+                                lMinX, lMaxX = aMinX, aMaxX
+                                lMinY, lMaxY = aMinY, aMaxY
+                                lMinZ, lMaxZ = aMinZ, aMaxZ
+                            end
+                        end
+
+                        local breathScale = 1.0
+                        local boxAnim = ConfigState.BoxAnimation or "None"
+                        local boxAnimSpd = tonumber(ConfigState.BoxAnimSpeed) or 0.5
+                        if boxActive and boxAnim == "Breathe" then
+                            breathScale = 1.0 + 0.08 * math.sin(espAnimClock * boxAnimSpd * 4)
+                        end
+
+                        local use3DBox = (espBoxMode == "3D Box")
+                        local spinCF = hrpCF
+                        if use3DBox and boxActive and ConfigState.BoxSpin and CFrame.Angles then
+                            local spinRad = espAnimClock * (tonumber(ConfigState.BoxSpinSpeed) or 0.3) * math.pi * 2
+                            spinCF = hrpCF * CFrame.Angles(0, spinRad, 0)
+                        end
+
+                        local cX = (lMinX + lMaxX) * 0.5
+                        local cY = (lMinY + lMaxY) * 0.5
+                        local cZ = (lMinZ + lMaxZ) * 0.5
+                        local hX = (lMaxX - lMinX) * 0.5 * breathScale
+                        local hY = (lMaxY - lMinY) * 0.5 * breathScale
+                        local hZ = (lMaxZ - lMinZ) * 0.5 * breathScale
+
+                        local worldCorners = tagData.WorldCorners
+                        worldCorners[1] = (spinCF * CFrame.new(cX - hX, cY + hY, cZ - hZ)).Position
+                        worldCorners[2] = (spinCF * CFrame.new(cX + hX, cY + hY, cZ - hZ)).Position
+                        worldCorners[3] = (spinCF * CFrame.new(cX + hX, cY + hY, cZ + hZ)).Position
+                        worldCorners[4] = (spinCF * CFrame.new(cX - hX, cY + hY, cZ + hZ)).Position
+                        worldCorners[5] = (spinCF * CFrame.new(cX - hX, cY - hY, cZ - hZ)).Position
+                        worldCorners[6] = (spinCF * CFrame.new(cX + hX, cY - hY, cZ - hZ)).Position
+                        worldCorners[7] = (spinCF * CFrame.new(cX + hX, cY - hY, cZ + hZ)).Position
+                        worldCorners[8] = (spinCF * CFrame.new(cX - hX, cY - hY, cZ + hZ)).Position
+
+                        -- Project 8 corners + near-plane clip all 12 edges so close-range boxes never flip or collapse
+                        local rawMinX, rawMaxX = 99999, -99999
+                        local rawMinY, rawMaxY = 99999, -99999
+                        local anyCornerFront = false
+                        local projectedCorners = tagData.ProjectedCorners
+                        local cornerFront = tagData.ProjectedCornerFront
+                        if not cornerFront then
+                            cornerFront = {}
+                            tagData.ProjectedCornerFront = cornerFront
+                        end
+
+                        for idx = 1, 8 do
+                            local wPos = worldCorners[idx]
+                            local vpPt = camera:WorldToViewportPoint(wPos)
+                            local depth = (wPos - camPos):Dot(camLook)
+                            local inFront = (depth > 0.15)
+                            cornerFront[idx] = inFront
+                            projectedCorners[idx] = Vector2.new(vpPt.X, vpPt.Y)
+                            if inFront then
+                                anyCornerFront = true
+                                if vpPt.X < rawMinX then rawMinX = vpPt.X end
+                                if vpPt.X > rawMaxX then rawMaxX = vpPt.X end
+                                if vpPt.Y < rawMinY then rawMinY = vpPt.Y end
+                                if vpPt.Y > rawMaxY then rawMaxY = vpPt.Y end
+                            end
+                        end
+
+                        -- Include near-clipped edge endpoints in 2D bounds when partially behind camera
+                        if anyCornerFront then
+                            for _, edge in ipairs(BOX_3D_EDGES) do
+                                local f1, f2 = cornerFront[edge[1]], cornerFront[edge[2]]
+                                if f1 ~= f2 then
+                                    local pA, pB, okSeg = projectClippedSegment(camera, camPos, camLook, worldCorners[edge[1]], worldCorners[edge[2]])
+                                    if okSeg then
+                                        rawMinX = math.min(rawMinX, pA.X, pB.X)
+                                        rawMaxX = math.max(rawMaxX, pA.X, pB.X)
+                                        rawMinY = math.min(rawMinY, pA.Y, pB.Y)
+                                        rawMaxY = math.max(rawMaxY, pA.Y, pB.Y)
+                                    end
+                                end
+                            end
+                        end
+
                         local margin = (dist <= 35) and 420 or 200
-                        local visibleOnScreen = isFront
-                            and screenPos.X >= -margin and screenPos.X <= (vp.X + margin)
-                            and screenPos.Y >= -margin and screenPos.Y <= (vp.Y + margin)
+                        local boxValid = anyCornerFront
+                            and rawMaxX > rawMinX and rawMaxY > rawMinY
+                            and rawMinX < 90000
+                            and rawMaxX > -margin and rawMinX < (vp.X + margin)
+                            and rawMaxY > -margin and rawMinY < (vp.Y + margin)
+
+                        local visibleOnScreen = (isFront or anyCornerFront)
+                            and (boxValid or (screenPos.X >= -margin and screenPos.X <= (vp.X + margin) and screenPos.Y >= -margin and screenPos.Y <= (vp.Y + margin)))
 
                         if not visibleOnScreen then
                             hidePlayerESP(entityKey)
                         else
-                        -- Throttled line-of-sight check (~10Hz per target) only when Visible ESP is enabled and target is on screen
-                        local isTargetVisibleLOS = true
-                        if wantVisCheck then
-                            if nowClock >= (tagData.NextVisCheckAt or 0) then
-                                tagData.NextVisCheckAt = nowClock + 0.10
-                                local checkPt = (headPartRef and headPartRef.Parent and headPartRef.Position) or hrpPos
-                                local dir = checkPt - camPos
-                                local dMag = dir.Magnitude
-                                if dMag > 0.5 then
-                                    State.isInternalScriptRaycast = true
-                                    local ray = workspace:Raycast(camPos, dir.Unit * math.max(0.2, dMag - 0.25), rayParams)
-                                    State.isInternalScriptRaycast = false
-                                    tagData.IsVisibleLOS = (not ray)
-                                        or (ray.Instance and ray.Instance:IsDescendantOf(char))
-                                        or (ray.Distance and ray.Distance >= (dMag - 1.35))
-                                        and true or false
-                                else
-                                    tagData.IsVisibleLOS = true
+                            -- Throttled line-of-sight check (~10Hz per target)
+                            local isTargetVisibleLOS = true
+                            if wantVisCheck then
+                                if nowClock >= (tagData.NextVisCheckAt or 0) then
+                                    tagData.NextVisCheckAt = nowClock + 0.10
+                                    local checkPt = (headPartRef and headPartRef.Parent and headPartRef.Position) or hrpPos
+                                    local dir = checkPt - camPos
+                                    local dMag = dir.Magnitude
+                                    if dMag > 0.5 then
+                                        State.isInternalScriptRaycast = true
+                                        local ray = workspace:Raycast(camPos, dir.Unit * math.max(0.2, dMag - 0.25), rayParams)
+                                        State.isInternalScriptRaycast = false
+                                        tagData.IsVisibleLOS = (not ray)
+                                            or (ray.Instance and ray.Instance:IsDescendantOf(char))
+                                            or (ray.Distance and ray.Distance >= (dMag - 1.35))
+                                            and true or false
+                                    else
+                                        tagData.IsVisibleLOS = true
+                                    end
                                 end
+                                isTargetVisibleLOS = (tagData.IsVisibleLOS ~= false)
                             end
-                            isTargetVisibleLOS = (tagData.IsVisibleLOS ~= false)
-                        end
 
-                        local isPriority = (not target.IsNPC) and (State.prioritizedPlayers[target.Name] == true)
-                        local displayCol = isPriority and Theme.Success or (wantVisCheck and (isTargetVisibleLOS and visColor or hidColor) or State.espColor)
+                            local isPriority = (not target.IsNPC) and (State.prioritizedPlayers[target.Name] == true)
+                            local displayCol = isPriority and Theme.Success or (wantVisCheck and (isTargetVisibleLOS and visColor or hidColor) or State.espColor)
 
-                        if ConfigState.ESP and (not tagData.Highlight or not tagData.Highlight.Parent) and State.activeHighlightCount < State.MAX_HIGHLIGHTS then
-                            local hl = Instance.new("Highlight")
-                            hl.FillColor = displayCol
-                            hl.OutlineColor = wantVisCheck and displayCol or Theme.White
-                            hl.FillTransparency = 0.77
-                            hl.OutlineTransparency = 0.25
-                            hl.Adornee = char
-                            hl.Enabled = true
-                            hl.Parent = UI.HighlightContainer
-                            tagData.Highlight = hl
-                            tagData.LastHLAdornee = char
-                            tagData.LastHLEnabled = true
-                            tagData.LastHLColor = displayCol
-                            State.activeHighlightCount = State.activeHighlightCount + 1
-                        end
-
-                        local hpInt = math.floor(curHealth)
-                        local maxHp = math.max(tonumber(hum.MaxHealth) or 100, 1)
-                        local hpRatio = math.clamp(curHealth / maxHp, 0, 1)
-                        local eqToolName = wantToolTag and (getEquippedToolNameForChar(char) or "") or ""
-
-                        -- Format string only when distance, HP, priority, NameType, or Tool changed
-                        if tagData.LastDist ~= dist or tagData.LastHP ~= hpInt or tagData.LastPriority ~= isPriority or tagData.LastNameType ~= nameTypeMode or tagData.LastToolName ~= eqToolName or tagData.LastWantTool ~= wantToolTag then
-                            tagData.LastDist = dist
-                            tagData.LastHP = hpInt
-                            tagData.LastPriority = isPriority
-                            tagData.LastNameType = nameTypeMode
-                            tagData.LastToolName = eqToolName
-                            tagData.LastWantTool = wantToolTag
-                            local prefix = isPriority and "[PRIORITY] " or (target.IsNPC and "[NPC] " or "")
-                            local nameDisplay = tostring(target.Name)
-                            local dName = target.DisplayName
-                            if (nameTypeMode == "Display Name" or nameTypeMode == "Both") and dName and dName ~= "" and dName ~= target.Name then
-                                nameDisplay = string.format("%s (@%s)", tostring(dName), tostring(target.Name))
-                            end
-                            local toolSuffix = (wantToolTag and eqToolName ~= "") and (" [" .. eqToolName .. "]") or ""
-                            local formattedTag = string.format("%s%s [%dm] | HP: %d%s", prefix, nameDisplay, dist, hpInt, toolSuffix)
-                            tagData.Text.Text = formattedTag
-                            if tagData.ScreenTag then
-                                tagData.ScreenTag.Text = formattedTag
-                            end
-                        end
-
-                        if tagData.LastFont ~= wantFont or tagData.LastTextSize ~= wantTextSize or tagData.LastStrokeTrans ~= wantStrokeTrans then
-                            tagData.LastFont = wantFont
-                            tagData.LastTextSize = wantTextSize
-                            tagData.LastStrokeTrans = wantStrokeTrans
-                            tagData.Text.Font = wantFont
-                            tagData.Text.TextSize = wantTextSize
-                            tagData.Text.TextStrokeTransparency = wantStrokeTrans
-                            if tagData.ScreenTag then
-                                tagData.ScreenTag.Font = wantFont
-                                tagData.ScreenTag.TextSize = wantTextSize
-                                tagData.ScreenTag.TextStrokeTransparency = wantStrokeTrans
-                            end
-                        end
-
-                        -- Keep 3D BillboardGui disabled so it never duplicates or desyncs from the pixel-locked 2D ScreenTag
-                        if tagData.Billboard and (tagData.Billboard.Enabled or tagData.Billboard.Adornee ~= nil) then
-                            tagData.Billboard.Enabled = false
-                            tagData.Billboard.Adornee = nil
-                        end
-
-                        -- Only bind Highlight Adornee/Enabled when visible on screen so off-screen bots never exhaust Roblox 31-Highlight cap or waste GPU stencil passes
-                        if tagData.Highlight then
-                            local wantHL = (ConfigState.ESP == true)
-                            local wantAdornee = wantHL and char or nil
-                            if tagData.LastHLAdornee ~= wantAdornee or tagData.Highlight.Adornee ~= wantAdornee then
-                                tagData.Highlight.Adornee = wantAdornee
-                                tagData.LastHLAdornee = wantAdornee
-                            end
-                            if wantHL and (tagData.LastHLColor ~= displayCol or tagData.LastHLVis ~= wantVisCheck) then
-                                tagData.Highlight.FillColor = displayCol
-                                tagData.Highlight.OutlineColor = wantVisCheck and displayCol or Theme.White
+                            if ConfigState.ESP and (not tagData.Highlight or not tagData.Highlight.Parent) and State.activeHighlightCount < State.MAX_HIGHLIGHTS then
+                                local hl = Instance.new("Highlight")
+                                hl.FillColor = displayCol
+                                hl.OutlineColor = wantVisCheck and displayCol or Theme.White
+                                hl.FillTransparency = 0.77
+                                hl.OutlineTransparency = 0.25
+                                hl.Adornee = char
+                                hl.Enabled = true
+                                hl.Parent = UI.HighlightContainer
+                                tagData.Highlight = hl
+                                tagData.LastHLAdornee = char
+                                tagData.LastHLEnabled = true
                                 tagData.LastHLColor = displayCol
-                                tagData.LastHLVis = wantVisCheck
-                            end
-                            if tagData.LastHLEnabled ~= wantHL or tagData.Highlight.Enabled ~= wantHL then
-                                tagData.Highlight.Enabled = wantHL
-                                tagData.LastHLEnabled = wantHL
-                            end
-                        end
-
-                        -- Box ESP (2D / 3D / Corner) + Skeleton Rig + Health Bar + ScreenTag (Exact multi-part camera-plane projection)
-                        local minX, maxX = 99999, -99999
-                        local minY, maxY = 99999, -99999
-                        local boxValid = false
-
-                        if boxActive or ConfigState.SkeletonESP or ConfigState.HealthBarESP or ConfigState.ESP or ConfigState.Tracers then
-                            if not tagData.Overlay3D.Visible then
-                                tagData.Overlay3D.Visible = true
+                                State.activeHighlightCount = State.activeHighlightCount + 1
                             end
 
-                            local breathScale = 1.0
-                            local boxAnim = ConfigState.BoxAnimation or "None"
-                            local boxAnimSpd = tonumber(ConfigState.BoxAnimSpeed) or 0.5
-                            if boxActive and boxAnim == "Breathe" then
-                                breathScale = 1.0 + 0.08 * math.sin(espAnimClock * boxAnimSpd * 4)
-                            end
-
-                            local use3DBox = (espBoxMode == "3D Box")
-                            local projectedCorners = tagData.ProjectedCorners
-                            local cornerFront = tagData.ProjectedCornerFront
-                            if not cornerFront then
-                                cornerFront = {}
-                                tagData.ProjectedCornerFront = cornerFront
-                            end
-
-                            if use3DBox then
-                                local hrpCF = hrp.CFrame
-                                local lMinX, lMinY, lMinZ = -1.65, -2.95, -1.05
-                                local lMaxX, lMaxY, lMaxZ = 1.65, 2.65, 1.05
-                                if bodyParts and #bodyParts > 1 then
-                                    local aMinX, aMinY, aMinZ = 999, 999, 999
-                                    local aMaxX, aMaxY, aMaxZ = -999, -999, -999
-                                    local usedParts = 0
-                                    for _, bp in ipairs(bodyParts) do
-                                        if bp and bp.Parent then
-                                            local relCF = hrpCF:ToObjectSpace(bp.CFrame)
-                                            local relPos = relCF.Position
-                                            if relPos.Magnitude <= 9.0 then
-                                                local hs = bp.Size * 0.5
-                                                local ex = math.abs(relCF.RightVector.X) * hs.X + math.abs(relCF.UpVector.X) * hs.Y + math.abs(relCF.LookVector.X) * hs.Z
-                                                local ey = math.abs(relCF.RightVector.Y) * hs.X + math.abs(relCF.UpVector.Y) * hs.Y + math.abs(relCF.LookVector.Y) * hs.Z
-                                                local ez = math.abs(relCF.RightVector.Z) * hs.X + math.abs(relCF.UpVector.Z) * hs.Y + math.abs(relCF.LookVector.Z) * hs.Z
-                                                aMinX = math.min(aMinX, relPos.X - ex)
-                                                aMaxX = math.max(aMaxX, relPos.X + ex)
-                                                aMinY = math.min(aMinY, relPos.Y - ey)
-                                                aMaxY = math.max(aMaxY, relPos.Y + ey)
-                                                aMinZ = math.min(aMinZ, relPos.Z - ez)
-                                                aMaxZ = math.max(aMaxZ, relPos.Z + ez)
-                                                usedParts = usedParts + 1
-                                            end
-                                        end
-                                    end
-                                    if usedParts >= 2 and aMaxX > aMinX and aMaxY > aMinY then
-                                        lMinX, lMaxX = aMinX, aMaxX
-                                        lMinY, lMaxY = aMinY, aMaxY
-                                        lMinZ, lMaxZ = aMinZ, aMaxZ
-                                    end
+                            if tagData.Highlight then
+                                local wantHL = (ConfigState.ESP == true)
+                                local wantAdornee = wantHL and char or nil
+                                if tagData.LastHLAdornee ~= wantAdornee or tagData.Highlight.Adornee ~= wantAdornee then
+                                    tagData.Highlight.Adornee = wantAdornee
+                                    tagData.LastHLAdornee = wantAdornee
                                 end
-                                local spinCF = hrpCF
-                                if boxActive and ConfigState.BoxSpin and CFrame.Angles then
-                                    local spinRad = espAnimClock * (tonumber(ConfigState.BoxSpinSpeed) or 0.3) * math.pi * 2
-                                    spinCF = hrpCF * CFrame.Angles(0, spinRad, 0)
+                                if wantHL and (tagData.LastHLColor ~= displayCol or tagData.LastHLVis ~= wantVisCheck) then
+                                    tagData.Highlight.FillColor = displayCol
+                                    tagData.Highlight.OutlineColor = wantVisCheck and displayCol or Theme.White
+                                    tagData.LastHLColor = displayCol
+                                    tagData.LastHLVis = wantVisCheck
                                 end
-                                local cX = (lMinX + lMaxX) * 0.5
-                                local cY = (lMinY + lMaxY) * 0.5
-                                local cZ = (lMinZ + lMaxZ) * 0.5
-                                local hX = (lMaxX - lMinX) * 0.5 * breathScale
-                                local hY = (lMaxY - lMinY) * 0.5 * breathScale
-                                local hZ = (lMaxZ - lMinZ) * 0.5 * breathScale
-                                local localCorners = {
-                                    Vector3.new(cX - hX, cY + hY, cZ - hZ),
-                                    Vector3.new(cX + hX, cY + hY, cZ - hZ),
-                                    Vector3.new(cX + hX, cY + hY, cZ + hZ),
-                                    Vector3.new(cX - hX, cY + hY, cZ + hZ),
-                                    Vector3.new(cX - hX, cY - hY, cZ - hZ),
-                                    Vector3.new(cX + hX, cY - hY, cZ - hZ),
-                                    Vector3.new(cX + hX, cY - hY, cZ + hZ),
-                                    Vector3.new(cX - hX, cY - hY, cZ + hZ),
-                                }
-                                for idx = 1, 8 do
-                                    local worldCorner = (spinCF * CFrame.new(localCorners[idx])).Position
-                                    local vpPt = camera:WorldToViewportPoint(worldCorner)
-                                    local v2 = Vector2.new((vpPt.X - ovOffX) * invScaleX, (vpPt.Y - ovOffY) * invScaleY)
-                                    projectedCorners[idx] = v2
-                                    local inFront = (vpPt.Z > 0.25)
-                                    cornerFront[idx] = inFront
-                                    if inFront then
-                                        if v2.X < minX then minX = v2.X end
-                                        if v2.X > maxX then maxX = v2.X end
-                                        if v2.Y < minY then minY = v2.Y end
-                                        if v2.Y > maxY then maxY = v2.Y end
-                                    end
-                                end
-                            elseif boxActive or ConfigState.HealthBarESP or ConfigState.ESP or ConfigState.Tracers then
-                                -- Tight camera-plane bounds from actual live character body parts (eliminates all far/pose/scale drift)
-                                local validPartCount = 0
-                                if bodyParts then
-                                    for _, bp in ipairs(bodyParts) do
-                                        if bp and bp.Parent and (bp.Position - hrpPos).Magnitude <= 9.0 then
-                                            local bpCF = bp.CFrame
-                                            local bpPos = bpCF.Position
-                                            local hs = bp.Size * 0.5
-                                            local rX = math.abs(bpCF.RightVector:Dot(camRight)) * hs.X
-                                                + math.abs(bpCF.UpVector:Dot(camRight)) * hs.Y
-                                                + math.abs(bpCF.LookVector:Dot(camRight)) * hs.Z
-                                            local rY = math.abs(bpCF.RightVector:Dot(camUp)) * hs.X
-                                                + math.abs(bpCF.UpVector:Dot(camUp)) * hs.Y
-                                                + math.abs(bpCF.LookVector:Dot(camUp)) * hs.Z
-                                            local p1 = camera:WorldToViewportPoint(bpPos - camRight * rX + camUp * rY)
-                                            local p2 = camera:WorldToViewportPoint(bpPos + camRight * rX - camUp * rY)
-                                            if p1.Z > 0.25 then
-                                                local x1, y1 = (p1.X - ovOffX) * invScaleX, (p1.Y - ovOffY) * invScaleY
-                                                if x1 < minX then minX = x1 end
-                                                if x1 > maxX then maxX = x1 end
-                                                if y1 < minY then minY = y1 end
-                                                if y1 > maxY then maxY = y1 end
-                                                validPartCount = validPartCount + 1
-                                            end
-                                            if p2.Z > 0.25 then
-                                                local x2, y2 = (p2.X - ovOffX) * invScaleX, (p2.Y - ovOffY) * invScaleY
-                                                if x2 < minX then minX = x2 end
-                                                if x2 > maxX then maxX = x2 end
-                                                if y2 < minY then minY = y2 end
-                                                if y2 > maxY then maxY = y2 end
-                                                validPartCount = validPartCount + 1
-                                            end
-                                        end
-                                    end
-                                end
-                                if validPartCount < 2 then
-                                    local topY = hrpPos.Y + 2.55
-                                    if headPartRef and headPartRef.Parent and (headPartRef.Position - bodyCenterWorld).Magnitude <= 5.0 then
-                                        topY = math.max(hrpPos.Y + 2.25, headPartRef.Position.Y + (headPartRef.Size.Y * 0.55))
-                                    end
-                                    local botY = hrpPos.Y - 2.95
-                                    local midYWorld = (topY + botY) * 0.5
-                                    local halfH = (topY - botY) * 0.5
-                                    local halfW = 1.55
-                                    local cTop = Vector3.new(bodyCenterWorld.X, midYWorld + halfH, bodyCenterWorld.Z)
-                                    local cBot = Vector3.new(bodyCenterWorld.X, midYWorld - halfH, bodyCenterWorld.Z)
-                                    local rectPts = {
-                                        cTop - camRight * halfW,
-                                        cTop + camRight * halfW,
-                                        cBot - camRight * halfW,
-                                        cBot + camRight * halfW,
-                                    }
-                                    for idx = 1, 4 do
-                                        local vpPt = camera:WorldToViewportPoint(rectPts[idx])
-                                        if vpPt.Z > 0.25 then
-                                            local vx, vy = (vpPt.X - ovOffX) * invScaleX, (vpPt.Y - ovOffY) * invScaleY
-                                            if vx < minX then minX = vx end
-                                            if vx > maxX then maxX = vx end
-                                            if vy < minY then minY = vy end
-                                            if vy > maxY then maxY = vy end
-                                        end
-                                    end
-                                end
-                                if breathScale ~= 1.0 and minX < maxX and minY < maxY then
-                                    local mX = (minX + maxX) * 0.5
-                                    local mY = (minY + maxY) * 0.5
-                                    local hW = (maxX - minX) * 0.5 * breathScale
-                                    local hH = (maxY - minY) * 0.5 * breathScale
-                                    minX, maxX = mX - hW, mX + hW
-                                    minY, maxY = mY - hH, mY + hH
+                                if tagData.LastHLEnabled ~= wantHL or tagData.Highlight.Enabled ~= wantHL then
+                                    tagData.Highlight.Enabled = wantHL
+                                    tagData.LastHLEnabled = wantHL
                                 end
                             end
 
-                            if minX > maxX or minY > maxY or minX > 90000 then
-                                local cx = (screenPos.X - ovOffX) * invScaleX
-                                local cy = (screenPos.Y - ovOffY) * invScaleY
-                                minX, maxX = cx - 2, cx + 2
-                                minY, maxY = cy - 3, cy + 3
+                            local hpInt = math.floor(curHealth)
+                            local maxHp = math.max(tonumber(hum.MaxHealth) or 100, 1)
+                            local hpRatio = math.clamp(curHealth / maxHp, 0, 1)
+                            local eqToolName = wantToolTag and (getEquippedToolNameForChar(char) or "") or ""
+
+                            if tagData.LastDist ~= dist or tagData.LastHP ~= hpInt or tagData.LastPriority ~= isPriority or tagData.LastNameType ~= nameTypeMode or tagData.LastToolName ~= eqToolName or tagData.LastWantTool ~= wantToolTag then
+                                tagData.LastDist = dist
+                                tagData.LastHP = hpInt
+                                tagData.LastPriority = isPriority
+                                tagData.LastNameType = nameTypeMode
+                                tagData.LastToolName = eqToolName
+                                tagData.LastWantTool = wantToolTag
+                                local prefix = isPriority and "[PRIORITY] " or (target.IsNPC and "[NPC] " or "")
+                                local nameDisplay = tostring(target.Name)
+                                local dName = target.DisplayName
+                                if (nameTypeMode == "Display Name" or nameTypeMode == "Both") and dName and dName ~= "" and dName ~= target.Name then
+                                    nameDisplay = string.format("%s (@%s)", tostring(dName), tostring(target.Name))
+                                end
+                                local toolSuffix = (wantToolTag and eqToolName ~= "") and (" [" .. eqToolName .. "]") or ""
+                                tagData.FormattedTag = string.format("%s%s [%dm] | HP: %d%s", prefix, nameDisplay, dist, hpInt, toolSuffix)
+                                tagData.Text.Text = tagData.FormattedTag
+                                if tagData.ScreenTag then
+                                    tagData.ScreenTag.Text = tagData.FormattedTag
+                                end
+                            end
+
+                            -- Disable 3D BillboardGui so it never duplicates or desyncs
+                            if tagData.Billboard and (tagData.Billboard.Enabled or tagData.Billboard.Adornee ~= nil) then
+                                tagData.Billboard.Enabled = false
+                                tagData.Billboard.Adornee = nil
+                            end
+
+                            if not boxValid then
+                                local cx, cy = screenPos.X, screenPos.Y
+                                rawMinX, rawMaxX = cx - 2, cx + 2
+                                rawMinY, rawMaxY = cy - 3, cy + 3
                             else
-                                local midX = (minX + maxX) * 0.5
-                                local midY = (minY + maxY) * 0.5
-                                if (maxX - minX) < 4 then
-                                    minX = midX - 2
-                                    maxX = midX + 2
+                                local midX = (rawMinX + rawMaxX) * 0.5
+                                local midY = (rawMinY + rawMaxY) * 0.5
+                                if (rawMaxX - rawMinX) < 4 then
+                                    rawMinX, rawMaxX = midX - 2, midX + 2
                                 end
-                                if (maxY - minY) < 6 then
-                                    minY = midY - 3
-                                    maxY = midY + 3
+                                if (rawMaxY - rawMinY) < 6 then
+                                    rawMinY, rawMaxY = midY - 3, midY + 3
                                 end
                             end
 
-                            boxValid = (maxX > minX and maxY > minY and minX < 90000 and maxX > -120 and minX < ovVp.X + 120 and maxY > -120 and minY < ovVp.Y + 120)
-
-                            if tagData.ScreenTag then
-                                local showScreenTag = boxValid and ConfigState.ESP
-                                if showScreenTag then
-                                    if tagData.LastScreenCol ~= displayCol then
-                                        tagData.ScreenTag.TextColor3 = displayCol
-                                        tagData.LastScreenCol = displayCol
-                                    end
-                                    tagData.ScreenTag.Position = UDim2.fromOffset((minX + maxX) * 0.5, minY - 4)
+                            -- Ensure skeleton bone cache is ready whenever SkeletonESP is enabled
+                            if ConfigState.SkeletonESP and ((not tagData.CachedJointPairs) or ((not tagData.BonesComplete) and (tagData.BoneRetryFrames or 0) < 120)) then
+                                if (tagData.BoneRetryFrames or 0) % 12 == 0 or not tagData.CachedJointPairs then
+                                    local jPairs, complete = cacheCharacterBones(char)
+                                    tagData.CachedJointPairs = jPairs
+                                    tagData.BonesComplete = complete
                                 end
-                                if tagData.ScreenTag.Visible ~= showScreenTag then
-                                    tagData.ScreenTag.Visible = showScreenTag
-                                end
-                            end
-
-                            if boxActive and boxValid then
-                                tagData.Box3DVisible = true
-                                local boxCol = displayCol
-                                local secondCol = ConfigState.BoxSecondColor or Color3.fromRGB(115, 95, 255)
-                                if boxAnim == "Rainbow" then
-                                    boxCol = hsvToColor3((espAnimClock * boxAnimSpd * 0.5) % 1, 0.85, 1)
-                                elseif boxAnim == "Pulse" or boxAnim == "Flow" then
-                                    local t = 0.5 + 0.5 * math.sin(espAnimClock * boxAnimSpd * 4.5)
-                                    boxCol = displayCol:Lerp(secondCol, t)
-                                end
-                                local edgeThick = ConfigState.BoxGlow and 2.2 or 1.2
-                                local boxLines = tagData.Box3DLines
-                                if espBoxMode == "2D Box" then
-                                    local tl = Vector2.new(minX, minY)
-                                    local tr = Vector2.new(maxX, minY)
-                                    local br = Vector2.new(maxX, maxY)
-                                    local bl = Vector2.new(minX, maxY)
-                                    drawLineFrame(boxLines[1], tl, tr, boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[2], tr, br, boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[3], br, bl, boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[4], bl, tl, boxCol, edgeThick, ovVp)
-                                    for i = 5, 12 do
-                                        if boxLines[i].Visible then boxLines[i].Visible = false end
-                                    end
-                                elseif espBoxMode == "Corner Box" then
-                                    local cLen = math.clamp((maxX - minX) * 0.28, 2, 22)
-                                    local cHei = math.clamp((maxY - minY) * 0.24, 2, 24)
-                                    drawLineFrame(boxLines[1], Vector2.new(minX, minY), Vector2.new(minX + cLen, minY), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[2], Vector2.new(minX, minY), Vector2.new(minX, minY + cHei), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[3], Vector2.new(maxX, minY), Vector2.new(maxX - cLen, minY), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[4], Vector2.new(maxX, minY), Vector2.new(maxX, minY + cHei), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[5], Vector2.new(minX, maxY), Vector2.new(minX + cLen, maxY), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[6], Vector2.new(minX, maxY), Vector2.new(minX, maxY - cHei), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[7], Vector2.new(maxX, maxY), Vector2.new(maxX - cLen, maxY), boxCol, edgeThick, ovVp)
-                                    drawLineFrame(boxLines[8], Vector2.new(maxX, maxY), Vector2.new(maxX, maxY - cHei), boxCol, edgeThick, ovVp)
-                                    for i = 9, 12 do
-                                        if boxLines[i].Visible then boxLines[i].Visible = false end
-                                    end
-                                else
-                                    for eIdx, edge in ipairs(BOX_3D_EDGES) do
-                                        if cornerFront[edge[1]] and cornerFront[edge[2]] then
-                                            local edgeCol = boxCol
-                                            if boxAnim == "Flow" then
-                                                local flowT = 0.5 + 0.5 * math.sin(espAnimClock * boxAnimSpd * 4.5 + eIdx * 0.4)
-                                                edgeCol = displayCol:Lerp(secondCol, flowT)
-                                            end
-                                            drawLineFrame(boxLines[eIdx], projectedCorners[edge[1]], projectedCorners[edge[2]], edgeCol, edgeThick, ovVp)
-                                        elseif boxLines[eIdx].Visible then
-                                            boxLines[eIdx].Visible = false
-                                        end
-                                    end
-                                end
-
-                                if tagData.BoxFillFrame then
-                                    local fillAnim = ConfigState.BoxFillAnimation or "None"
-                                    local showFill = (fillAnim ~= "None" or ConfigState.BoxGlow == true) and (not use3DBox)
-                                    if showFill then
-                                        local bw = math.clamp(maxX - minX, 4, ovVp.X * 1.5)
-                                        local bh = math.clamp(maxY - minY, 6, ovVp.Y * 1.5)
-                                        tagData.BoxFillFrame.Position = UDim2.fromOffset((minX + maxX) * 0.5, (minY + maxY) * 0.5)
-                                        tagData.BoxFillFrame.Size = UDim2.fromOffset(bw, bh)
-                                        tagData.BoxFillFrame.Visible = true
-                                        if tagData.BoxGlowStroke then
-                                            tagData.BoxGlowStroke.Enabled = (ConfigState.BoxGlow == true)
-                                            tagData.BoxGlowStroke.Color = boxCol
-                                        end
-                                        if fillAnim ~= "None" and tagData.BoxFillGrad then
-                                            local fillSpd = tonumber(ConfigState.BoxFillAnimSpeed) or 0.5
-                                            local fillDir = ConfigState.BoxFillDirection or "Vertical"
-                                            tagData.BoxFillFrame.BackgroundTransparency = (fillAnim == "Pulse")
-                                                and (0.68 + 0.2 * math.sin(espAnimClock * fillSpd * 4))
-                                                or 0.76
-                                            local c1 = boxCol
-                                            local c2 = secondCol
-                                            if fillAnim == "Rainbow" then
-                                                c1 = hsvToColor3((espAnimClock * fillSpd * 0.4) % 1, 0.85, 1)
-                                                c2 = hsvToColor3((espAnimClock * fillSpd * 0.4 + 0.5) % 1, 0.85, 1)
-                                            end
-                                            tagData.BoxFillGrad.Color = ColorSequence.new({
-                                                ColorSequenceKeypoint.new(0, c1),
-                                                ColorSequenceKeypoint.new(1, c2),
-                                            })
-                                            if fillAnim == "Spin" then
-                                                tagData.BoxFillGrad.Rotation = (espAnimClock * fillSpd * 120) % 360
-                                            elseif fillDir == "Horizontal" then
-                                                tagData.BoxFillGrad.Rotation = 0
-                                            elseif fillDir == "Diagonal" then
-                                                tagData.BoxFillGrad.Rotation = 45
-                                            else
-                                                tagData.BoxFillGrad.Rotation = 90
-                                            end
-                                        else
-                                            tagData.BoxFillFrame.BackgroundTransparency = 1
-                                        end
-                                    else
-                                        tagData.BoxFillFrame.Visible = false
-                                    end
-                                end
-                            elseif tagData.Box3DVisible then
-                                for i = 1, #tagData.Box3DLines do
-                                    tagData.Box3DLines[i].Visible = false
-                                end
-                                if tagData.BoxFillFrame then
-                                    tagData.BoxFillFrame.Visible = false
-                                end
-                                tagData.Box3DVisible = false
-                            end
-                        elseif tagData.Box3DVisible then
-                            for i = 1, #tagData.Box3DLines do
-                                tagData.Box3DLines[i].Visible = false
-                            end
-                            if tagData.BoxFillFrame then
-                                tagData.BoxFillFrame.Visible = false
-                            end
-                            tagData.Box3DVisible = false
-                        end
-
-                        if ConfigState.SkeletonESP then
-                            if not tagData.CachedJointPairs or (not tagData.BonesComplete and (tagData.BoneRetryFrames or 0) < 30) then
                                 tagData.BoneRetryFrames = (tagData.BoneRetryFrames or 0) + 1
-                                local joints, complete = cacheCharacterBones(char)
-                                tagData.CachedJointPairs = joints
-                                tagData.BonesComplete = complete
-                            end
-                            tagData.SkeletonVisible = true
-                            local skelColorMode = ConfigState.SkeletonColorMode or "Team"
-                            local skelEffect = ConfigState.SkeletonEffect or "Glow"
-                            local boneThick = math.clamp(tonumber(ConfigState.SkeletonBoneThickness) or 2, 1, 6)
-                            local wantBoneOutline = (ConfigState.SkeletonBoneOutline ~= false)
-                            local wantJointDots = (ConfigState.SkeletonJointDots == true)
-                            local wantHeadCircle = (ConfigState.SkeletonHeadCircle ~= false)
-
-                            local skelCol = Theme.White
-                            if skelColorMode == "Team" then
-                                skelCol = teamCol or State.espColor or Theme.White
-                            elseif skelColorMode == "Custom" then
-                                skelCol = State.espColor or Theme.White
-                            elseif skelColorMode == "Health" then
-                                skelCol = Color3.fromRGB(math.floor(255 * (1 - hpRatio)), math.floor(255 * hpRatio), 90)
-                            elseif skelColorMode == "Rainbow" then
-                                skelCol = hsvToColor3((espAnimClock * 0.45) % 1, 0.85, 1)
                             end
 
-                            if skelEffect == "Rainbow" then
-                                skelCol = hsvToColor3((espAnimClock * 0.55) % 1, 0.85, 1)
-                            elseif skelEffect == "Pulse" then
-                                local pFactor = 0.35 * (0.5 + 0.5 * math.sin(espAnimClock * 4.5))
-                                skelCol = skelCol:Lerp(Theme.Black, pFactor)
+                            -- Shared animation colors & health smoothing
+                            local boxCol = displayCol
+                            local secondCol = ConfigState.BoxSecondColor or Color3.fromRGB(115, 95, 255)
+                            if boxAnim == "Rainbow" then
+                                boxCol = hsvToColor3((espAnimClock * boxAnimSpd * 0.5) % 1, 0.85, 1)
+                            elseif boxAnim == "Pulse" or boxAnim == "Flow" then
+                                local t = 0.5 + 0.5 * math.sin(espAnimClock * boxAnimSpd * 4.5)
+                                boxCol = displayCol:Lerp(secondCol, t)
                             end
+                            local edgeThick = ConfigState.BoxGlow and 2.2 or 1.3
 
-                            local cachedJoints = tagData.CachedJointPairs
-                            for bIdx = 1, #SKELETON_JOINTS do
-                                local pair = cachedJoints and cachedJoints[bIdx]
-                                local sLine = tagData.SkeletonLines[bIdx]
-                                local bStroke = tagData.BoneStrokes and tagData.BoneStrokes[bIdx]
-                                local jDot = tagData.JointDots and tagData.JointDots[bIdx]
-                                if pair and pair.PartA and pair.PartB and pair.PartA.Parent and pair.PartB.Parent then
-                                    local vpA = camera:WorldToViewportPoint(pair.PartA.Position)
-                                    local vpB = camera:WorldToViewportPoint(pair.PartB.Position)
-                                    if vpA.Z > 0.25 and vpB.Z > 0.25 then
-                                        local ptA = Vector2.new((vpA.X - ovOffX) * invScaleX, (vpA.Y - ovOffY) * invScaleY)
-                                        local ptB = Vector2.new((vpB.X - ovOffX) * invScaleX, (vpB.Y - ovOffY) * invScaleY)
-                                        drawLineFrame(sLine, ptA, ptB, skelCol, boneThick, ovVp)
-                                        if bStroke then
-                                            bStroke.Enabled = wantBoneOutline or (skelEffect == "Glow")
-                                            bStroke.Color = (skelEffect == "Glow") and skelCol or Theme.Black
-                                            bStroke.Thickness = (skelEffect == "Glow") and 1.5 or 1
-                                            bStroke.Transparency = (skelEffect == "Glow") and 0.35 or 0.15
-                                        end
-                                        if jDot then
-                                            if wantJointDots and sLine.Visible then
-                                                jDot.Position = UDim2.fromOffset(ptB.X, ptB.Y)
-                                                jDot.Size = UDim2.fromOffset(boneThick + 3, boneThick + 3)
-                                                jDot.BackgroundColor3 = skelCol
-                                                jDot.Visible = true
-                                            else
-                                                jDot.Visible = false
-                                            end
-                                        end
-                                    else
-                                        sLine.Visible = false
-                                        if jDot then jDot.Visible = false end
-                                    end
-                                else
-                                    sLine.Visible = false
-                                    if jDot then jDot.Visible = false end
-                                end
-                            end
-
-                            if tagData.HeadCircle then
-                                local headPart = headPartRef or getTargetPartFromCharacter(char, "Head")
-                                if wantHeadCircle and headPart and headPart.Parent then
-                                    tagData.CachedHead = headPart
-                                    local hPos = headPart.Position
-                                    local headVp = camera:WorldToViewportPoint(hPos)
-                                    if headVp.Z > 0.25 then
-                                        local hRadiusWorld = math.max(headPart.Size.X, headPart.Size.Y, 1.0) * 0.55
-                                        local hEdgeVp = camera:WorldToViewportPoint(hPos + camRight * hRadiusWorld)
-                                        local diamPx = math.clamp(math.abs(hEdgeVp.X - headVp.X) * 2 * invScaleX, 4, 96)
-                                        tagData.HeadCircle.Position = UDim2.fromOffset((headVp.X - ovOffX) * invScaleX, (headVp.Y - ovOffY) * invScaleY)
-                                        tagData.HeadCircle.Size = UDim2.fromOffset(diamPx, diamPx)
-                                        if tagData.HeadCircleStroke then
-                                            tagData.HeadCircleStroke.Color = skelCol
-                                            tagData.HeadCircleStroke.Thickness = math.max(1.2, boneThick * 0.75)
-                                        end
-                                        tagData.HeadCircle.Visible = true
-                                    else
-                                        tagData.HeadCircle.Visible = false
-                                    end
-                                else
-                                    tagData.HeadCircle.Visible = false
-                                end
-                            end
-                        elseif tagData.SkeletonVisible then
-                            for i = 1, #tagData.SkeletonLines do
-                                tagData.SkeletonLines[i].Visible = false
-                                if tagData.JointDots and tagData.JointDots[i] then
-                                    tagData.JointDots[i].Visible = false
-                                end
-                            end
-                            if tagData.HeadCircle then
-                                tagData.HeadCircle.Visible = false
-                            end
-                            tagData.SkeletonVisible = false
-                        end
-
-                        if ConfigState.HealthBarESP and boxValid then
-                            local boxW = math.clamp(maxX - minX, 4, ovVp.X * 1.5)
-                            local boxH = math.clamp(maxY - minY, 6, ovVp.Y * 1.5)
-                            local midX = (minX + maxX) * 0.5
-                            local midY = (minY + maxY) * 0.5
                             local smoothFactor = math.clamp(1 - (tonumber(ConfigState.HealthSmoothing) or 0.15), 0.05, 1)
                             tagData.SmoothedHP = (tagData.SmoothedHP or hpRatio) + (hpRatio - (tagData.SmoothedHP or hpRatio)) * smoothFactor
                             local dispRatio = math.clamp(tagData.SmoothedHP, 0, 1)
-
-                            local barW = math.clamp(tonumber(ConfigState.HealthBarWidth) or 3, 1, 8)
-                            local hbSide = ConfigState.HealthBarSide or "Left"
                             local hbType = ConfigState.HealthBarType or "Gradient"
-                            local hbSpeed = tonumber(ConfigState.HealthAnimSpeed) or 1.0
-
-                            if hbSide == "Right" then
-                                tagData.HealthBarBg.AnchorPoint = Vector2.new(0, 0.5)
-                                tagData.HealthBarBg.Position = UDim2.fromOffset(maxX + 5, midY)
-                                tagData.HealthBarBg.Size = UDim2.fromOffset(barW, boxH)
-                                tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 1)
-                                tagData.HealthBarFill.Position = UDim2.fromScale(0, 1)
-                                tagData.HealthBarFill.Size = UDim2.fromScale(1, dispRatio)
-                            elseif hbSide == "Bottom" then
-                                tagData.HealthBarBg.AnchorPoint = Vector2.new(0.5, 0)
-                                tagData.HealthBarBg.Position = UDim2.fromOffset(midX, maxY + 5)
-                                tagData.HealthBarBg.Size = UDim2.fromOffset(boxW, barW)
-                                tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 0)
-                                tagData.HealthBarFill.Position = UDim2.fromScale(0, 0)
-                                tagData.HealthBarFill.Size = UDim2.fromScale(dispRatio, 1)
-                            elseif hbSide == "Top" then
-                                tagData.HealthBarBg.AnchorPoint = Vector2.new(0.5, 1)
-                                tagData.HealthBarBg.Position = UDim2.fromOffset(midX, minY - 5)
-                                tagData.HealthBarBg.Size = UDim2.fromOffset(boxW, barW)
-                                tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 0)
-                                tagData.HealthBarFill.Position = UDim2.fromScale(0, 0)
-                                tagData.HealthBarFill.Size = UDim2.fromScale(dispRatio, 1)
-                            else
-                                tagData.HealthBarBg.AnchorPoint = Vector2.new(1, 0.5)
-                                tagData.HealthBarBg.Position = UDim2.fromOffset(minX - 6, midY)
-                                tagData.HealthBarBg.Size = UDim2.fromOffset(barW, boxH)
-                                tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 1)
-                                tagData.HealthBarFill.Position = UDim2.fromScale(0, 1)
-                                tagData.HealthBarFill.Size = UDim2.fromScale(1, dispRatio)
-                            end
-                            tagData.HealthBarBg.Visible = true
-
+                            local hbSpeed = math.clamp(tonumber(ConfigState.HealthAnimSpeed) or 1.0, 0.1, 5.0)
+                            local hbSide = ConfigState.HealthBarSide or "Left"
+                            local barW = math.clamp(tonumber(ConfigState.HealthBarWidth) or 3, 1, 8)
                             local baseHpCol = Color3.fromRGB(
                                 math.floor(255 * (1 - dispRatio)),
                                 math.floor(255 * dispRatio),
@@ -8614,86 +8679,518 @@ local function updateESP(camera, dt)
                             elseif hbType == "Pulse" then
                                 local p = 0.35 * (0.5 + 0.5 * math.sin(espAnimClock * hbSpeed * 5))
                                 baseHpCol = baseHpCol:Lerp(Theme.White, p)
+                            elseif hbType == "Flow" or ConfigState.HealthBarShimmer then
+                                local shimmer = 0.5 + 0.5 * math.sin(espAnimClock * hbSpeed * 3.5)
+                                baseHpCol = baseHpCol:Lerp(Color3.fromRGB(255, 255, 255), shimmer * 0.28)
                             end
-                            tagData.HealthBarFill.BackgroundColor3 = baseHpCol
 
-                            if tagData.HealthBarGrad then
-                                local useGrad = (hbType == "Gradient" or hbType == "Flow" or ConfigState.HealthBarShimmer)
-                                tagData.HealthBarGrad.Enabled = useGrad
-                                if useGrad then
-                                    tagData.HealthBarGrad.Rotation = (hbSide == "Bottom" or hbSide == "Top") and 0 or 90
-                                    if hbType == "Flow" or ConfigState.HealthBarShimmer then
-                                        tagData.HealthBarGrad.Offset = Vector2.new(0, math.sin(espAnimClock * hbSpeed * 3.5) * 0.35)
-                                    else
-                                        tagData.HealthBarGrad.Offset = Vector2.zero
-                                    end
+                            local pool = useDrawing and tagData.DrawingPool or nil
+                            if pool then
+                                -- Ensure ScreenGui 2D overlays stay hidden in Drawing mode
+                                if tagData.Overlay3D and tagData.Overlay3D.Visible then tagData.Overlay3D.Visible = false end
+                                if tagData.ScreenTag and tagData.ScreenTag.Visible then tagData.ScreenTag.Visible = false end
+                                if tagData.Tracer and tagData.Tracer.Visible then tagData.Tracer.Visible = false end
+
+                                -- 1. Name / Distance / HP Tag
+                                if ConfigState.ESP and boxValid and tagData.NameTag then
+                                    local nt = tagData.NameTag
+                                    nt.Text = tagData.FormattedTag or target.Name
+                                    nt.Color = displayCol
+                                    nt.Size = math.max(11, wantTextSize + 1)
+                                    nt.Outline = wantTextOutline
+                                    pcall(function() nt.Font = wantDrawFont end)
+                                    nt.Position = Vector2.new((rawMinX + rawMaxX) * 0.5, rawMinY - (wantTextSize + 5))
+                                    nt.Visible = true
+                                elseif tagData.NameTag then
+                                    tagData.NameTag.Visible = false
                                 end
-                            end
 
-                            if tagData.HealthBarStroke then
-                                local showOutline = (ConfigState.HealthBarOutline ~= false) or (ConfigState.HealthBarGlow == true)
-                                tagData.HealthBarStroke.Enabled = showOutline
-                                tagData.HealthBarStroke.Color = ConfigState.HealthBarGlow and baseHpCol or Theme.Black
-                                tagData.HealthBarStroke.Thickness = ConfigState.HealthBarGlow and 1.6 or 1
-                            end
-
-                            if ConfigState.HealthLowFlash and dispRatio <= 0.28 then
-                                tagData.HealthBarFill.BackgroundTransparency = 0.35 * (0.5 + 0.5 * math.sin(espAnimClock * 12))
-                            else
-                                tagData.HealthBarFill.BackgroundTransparency = 0
-                            end
-
-                            if tagData.HealthNumberLabel then
-                                if ConfigState.HealthNumber then
-                                    tagData.HealthNumberLabel.Text = tostring(hpInt)
-                                    tagData.HealthNumberLabel.TextColor3 = baseHpCol
-                                    if hbSide == "Right" then
-                                        tagData.HealthNumberLabel.AnchorPoint = Vector2.new(0, 0.5)
-                                        tagData.HealthNumberLabel.TextXAlignment = Enum.TextXAlignment.Left
-                                        tagData.HealthNumberLabel.Position = UDim2.fromOffset(maxX + 9 + barW, (midY - boxH * 0.5) + boxH * (1 - dispRatio))
-                                    elseif hbSide == "Bottom" then
-                                        tagData.HealthNumberLabel.AnchorPoint = Vector2.new(0.5, 0)
-                                        tagData.HealthNumberLabel.TextXAlignment = Enum.TextXAlignment.Center
-                                        tagData.HealthNumberLabel.Position = UDim2.fromOffset(midX, maxY + 9 + barW)
-                                    elseif hbSide == "Top" then
-                                        tagData.HealthNumberLabel.AnchorPoint = Vector2.new(0.5, 1)
-                                        tagData.HealthNumberLabel.TextXAlignment = Enum.TextXAlignment.Center
-                                        tagData.HealthNumberLabel.Position = UDim2.fromOffset(midX, minY - 9 - barW)
-                                    else
-                                        tagData.HealthNumberLabel.AnchorPoint = Vector2.new(1, 0.5)
-                                        tagData.HealthNumberLabel.TextXAlignment = Enum.TextXAlignment.Right
-                                        tagData.HealthNumberLabel.Position = UDim2.fromOffset(minX - 10 - barW, (midY - boxH * 0.5) + boxH * (1 - dispRatio))
+                                -- 2. Box ESP (2D Box | Corner Box | 3D Box) + Box Fill + Glow
+                                local bw = math.clamp(rawMaxX - rawMinX, 4, vp.X * 1.5)
+                                local bh = math.clamp(rawMaxY - rawMinY, 6, vp.Y * 1.5)
+                                if boxActive and boxValid then
+                                    local fillAnim = ConfigState.BoxFillAnimation or "None"
+                                    local showFill = (fillAnim ~= "None") and (not use3DBox)
+                                    if showFill and pool.BoxFill then
+                                        local fillSpd = tonumber(ConfigState.BoxFillAnimSpeed) or 0.5
+                                        local fc = boxCol
+                                        local ft = 0.24
+                                        if fillAnim == "Pulse" then
+                                            ft = 0.14 + 0.18 * (0.5 + 0.5 * math.sin(espAnimClock * fillSpd * 4))
+                                        elseif fillAnim == "Rainbow" then
+                                            fc = hsvToColor3((espAnimClock * fillSpd * 0.4) % 1, 0.85, 1)
+                                        elseif fillAnim == "Vertical Wave" or fillAnim == "Spin" then
+                                            local wave = 0.5 + 0.5 * math.sin(espAnimClock * fillSpd * 4)
+                                            fc = boxCol:Lerp(secondCol, wave)
+                                        end
+                                        pool.BoxFill.Position = Vector2.new(rawMinX, rawMinY)
+                                        pool.BoxFill.Size = Vector2.new(bw, bh)
+                                        pool.BoxFill.Color = fc
+                                        pool.BoxFill.Transparency = ft
+                                        pool.BoxFill.Visible = true
+                                    elseif pool.BoxFill then
+                                        pool.BoxFill.Visible = false
                                     end
-                                    tagData.HealthNumberLabel.Visible = true
+
+                                    if ConfigState.BoxGlow and not use3DBox and pool.BoxGlow then
+                                        pool.BoxGlow.Position = Vector2.new(rawMinX, rawMinY)
+                                        pool.BoxGlow.Size = Vector2.new(bw, bh)
+                                        pool.BoxGlow.Color = boxCol
+                                        pool.BoxGlow.Transparency = 0.35
+                                        pool.BoxGlow.Thickness = 4
+                                        pool.BoxGlow.Visible = true
+                                    elseif pool.BoxGlow then
+                                        pool.BoxGlow.Visible = false
+                                    end
+
+                                    if espBoxMode == "2D Box" and boxAnim ~= "Flow" then
+                                        if pool.BoxOutline then
+                                            pool.BoxOutline.Position = Vector2.new(rawMinX, rawMinY)
+                                            pool.BoxOutline.Size = Vector2.new(bw, bh)
+                                            pool.BoxOutline.Color = Color3.fromRGB(0, 0, 0)
+                                            pool.BoxOutline.Thickness = edgeThick + 1.6
+                                            pool.BoxOutline.Visible = true
+                                        end
+                                        if pool.Box2D then
+                                            pool.Box2D.Position = Vector2.new(rawMinX, rawMinY)
+                                            pool.Box2D.Size = Vector2.new(bw, bh)
+                                            pool.Box2D.Color = boxCol
+                                            pool.Box2D.Thickness = edgeThick
+                                            pool.Box2D.Visible = true
+                                        end
+                                        for i = 1, 12 do
+                                            if pool.BoxLines[i].Visible then pool.BoxLines[i].Visible = false end
+                                        end
+                                    elseif espBoxMode == "2D Box" then
+                                        if pool.BoxOutline then pool.BoxOutline.Visible = false end
+                                        if pool.Box2D then pool.Box2D.Visible = false end
+                                        local tl = Vector2.new(rawMinX, rawMinY)
+                                        local tr = Vector2.new(rawMaxX, rawMinY)
+                                        local br = Vector2.new(rawMaxX, rawMaxY)
+                                        local bl = Vector2.new(rawMinX, rawMaxY)
+                                        local segPts = { { tl, tr }, { tr, br }, { br, bl }, { bl, tl } }
+                                        for i = 1, 4 do
+                                            local flowT = 0.5 + 0.5 * math.sin(espAnimClock * boxAnimSpd * 4.5 + i * 0.7)
+                                            local ln = pool.BoxLines[i]
+                                            ln.From = segPts[i][1]
+                                            ln.To = segPts[i][2]
+                                            ln.Color = displayCol:Lerp(secondCol, flowT)
+                                            ln.Thickness = edgeThick
+                                            ln.Visible = true
+                                        end
+                                        for i = 5, 12 do
+                                            if pool.BoxLines[i].Visible then pool.BoxLines[i].Visible = false end
+                                        end
+                                    elseif espBoxMode == "Corner Box" then
+                                        if pool.BoxOutline then pool.BoxOutline.Visible = false end
+                                        if pool.Box2D then pool.Box2D.Visible = false end
+                                        local cLen = math.clamp(bw * 0.28, 3, 24)
+                                        local cHei = math.clamp(bh * 0.24, 3, 26)
+                                        local corners = {
+                                            { Vector2.new(rawMinX, rawMinY), Vector2.new(rawMinX + cLen, rawMinY) },
+                                            { Vector2.new(rawMinX, rawMinY), Vector2.new(rawMinX, rawMinY + cHei) },
+                                            { Vector2.new(rawMaxX, rawMinY), Vector2.new(rawMaxX - cLen, rawMinY) },
+                                            { Vector2.new(rawMaxX, rawMinY), Vector2.new(rawMaxX, rawMinY + cHei) },
+                                            { Vector2.new(rawMinX, rawMaxY), Vector2.new(rawMinX + cLen, rawMaxY) },
+                                            { Vector2.new(rawMinX, rawMaxY), Vector2.new(rawMinX, rawMaxY - cHei) },
+                                            { Vector2.new(rawMaxX, rawMaxY), Vector2.new(rawMaxX - cLen, rawMaxY) },
+                                            { Vector2.new(rawMaxX, rawMaxY), Vector2.new(rawMaxX, rawMaxY - cHei) },
+                                        }
+                                        for i = 1, 8 do
+                                            local ln = pool.BoxLines[i]
+                                            ln.From = corners[i][1]
+                                            ln.To = corners[i][2]
+                                            ln.Color = boxCol
+                                            ln.Thickness = edgeThick
+                                            ln.Visible = true
+                                        end
+                                        for i = 9, 12 do
+                                            if pool.BoxLines[i].Visible then pool.BoxLines[i].Visible = false end
+                                        end
+                                    else
+                                        -- 3D Box with near-plane edge clipping
+                                        if pool.BoxOutline then pool.BoxOutline.Visible = false end
+                                        if pool.Box2D then pool.Box2D.Visible = false end
+                                        for eIdx, edge in ipairs(BOX_3D_EDGES) do
+                                            local ln = pool.BoxLines[eIdx]
+                                            local pA, pB, okSeg = projectClippedSegment(camera, camPos, camLook, worldCorners[edge[1]], worldCorners[edge[2]])
+                                            if okSeg then
+                                                local edgeCol = boxCol
+                                                if boxAnim == "Flow" then
+                                                    local flowT = 0.5 + 0.5 * math.sin(espAnimClock * boxAnimSpd * 4.5 + eIdx * 0.4)
+                                                    edgeCol = displayCol:Lerp(secondCol, flowT)
+                                                end
+                                                ln.From = pA
+                                                ln.To = pB
+                                                ln.Color = edgeCol
+                                                ln.Thickness = edgeThick
+                                                ln.Visible = true
+                                            else
+                                                ln.Visible = false
+                                            end
+                                        end
+                                    end
                                 else
-                                    tagData.HealthNumberLabel.Visible = false
+                                    if pool.BoxFill then pool.BoxFill.Visible = false end
+                                    if pool.BoxGlow then pool.BoxGlow.Visible = false end
+                                    if pool.BoxOutline then pool.BoxOutline.Visible = false end
+                                    if pool.Box2D then pool.Box2D.Visible = false end
+                                    for i = 1, 12 do
+                                        if pool.BoxLines[i].Visible then pool.BoxLines[i].Visible = false end
+                                    end
+                                end
+
+                                -- 3. Skeleton ESP (Raw Viewport + Near-Plane Clipped Bones)
+                                if ConfigState.SkeletonESP then
+                                    local skelColorMode = ConfigState.SkeletonColorMode or "Team"
+                                    local skelEffect = ConfigState.SkeletonEffect or "Glow"
+                                    local boneThick = math.clamp(tonumber(ConfigState.SkeletonBoneThickness) or 2, 1, 6)
+                                    local wantBoneOutline = (ConfigState.SkeletonBoneOutline ~= false)
+                                    local wantJointDots = (ConfigState.SkeletonJointDots == true)
+                                    local wantHeadCircle = (ConfigState.SkeletonHeadCircle ~= false)
+
+                                    local skelCol = Theme.White
+                                    if skelColorMode == "Team" then
+                                        skelCol = teamCol or State.espColor or Theme.White
+                                    elseif skelColorMode == "Custom" then
+                                        skelCol = State.espColor or Theme.White
+                                    elseif skelColorMode == "Health" then
+                                        skelCol = Color3.fromRGB(math.floor(255 * (1 - hpRatio)), math.floor(255 * hpRatio), 90)
+                                    elseif skelColorMode == "Rainbow" then
+                                        skelCol = hsvToColor3((espAnimClock * 0.45) % 1, 0.85, 1)
+                                    end
+                                    if skelEffect == "Rainbow" then
+                                        skelCol = hsvToColor3((espAnimClock * 0.55) % 1, 0.85, 1)
+                                    elseif skelEffect == "Pulse" then
+                                        local pFactor = 0.35 * (0.5 + 0.5 * math.sin(espAnimClock * 4.5))
+                                        skelCol = skelCol:Lerp(Theme.Black, pFactor)
+                                    end
+
+                                    local cachedJoints = tagData.CachedJointPairs
+                                    for bIdx = 1, #SKELETON_JOINTS do
+                                        local pair = cachedJoints and cachedJoints[bIdx]
+                                        local sLine = pool.SkelLines[bIdx]
+                                        local sOut = pool.SkelOutlines[bIdx]
+                                        local jDot = pool.JointDots[bIdx]
+                                        if pair and pair.PartA and pair.PartB and pair.PartA.Parent and pair.PartB.Parent then
+                                            local ptA, ptB, okBone = projectClippedSegment(camera, camPos, camLook, pair.PartA.Position, pair.PartB.Position)
+                                            if okBone then
+                                                if wantBoneOutline or skelEffect == "Glow" then
+                                                    sOut.From = ptA
+                                                    sOut.To = ptB
+                                                    sOut.Color = (skelEffect == "Glow") and skelCol or Theme.Black
+                                                    sOut.Thickness = boneThick + ((skelEffect == "Glow") and 2.4 or 1.6)
+                                                    sOut.Transparency = (skelEffect == "Glow") and 0.4 or 0.85
+                                                    sOut.Visible = true
+                                                else
+                                                    sOut.Visible = false
+                                                end
+                                                sLine.From = ptA
+                                                sLine.To = ptB
+                                                sLine.Color = skelCol
+                                                sLine.Thickness = boneThick
+                                                sLine.Visible = true
+                                                if jDot then
+                                                    if wantJointDots then
+                                                        jDot.Position = ptB
+                                                        jDot.Radius = math.max(2, (boneThick + 2) * 0.5)
+                                                        jDot.Color = skelCol
+                                                        jDot.Visible = true
+                                                    else
+                                                        jDot.Visible = false
+                                                    end
+                                                end
+                                            else
+                                                sOut.Visible = false
+                                                sLine.Visible = false
+                                                if jDot then jDot.Visible = false end
+                                            end
+                                        else
+                                            sOut.Visible = false
+                                            sLine.Visible = false
+                                            if jDot then jDot.Visible = false end
+                                        end
+                                    end
+
+                                    if pool.HeadCircle then
+                                        local headPart = headPartRef or getTargetPartFromCharacter(char, "Head")
+                                        if wantHeadCircle and headPart and headPart.Parent then
+                                            tagData.CachedHead = headPart
+                                            local hPos = headPart.Position
+                                            local headVp = camera:WorldToViewportPoint(hPos)
+                                            if headVp.Z > 0.25 then
+                                                local hRadiusWorld = math.max(headPart.Size.X, headPart.Size.Y, 1.0) * 0.55
+                                                local hEdgeVp = camera:WorldToViewportPoint(hPos + camRight * hRadiusWorld)
+                                                local radPx = math.clamp(math.abs(hEdgeVp.X - headVp.X), 3, 48)
+                                                pool.HeadCircle.Position = Vector2.new(headVp.X, headVp.Y)
+                                                pool.HeadCircle.Radius = radPx
+                                                pool.HeadCircle.Color = skelCol
+                                                pool.HeadCircle.Thickness = math.max(1.2, boneThick * 0.75)
+                                                pool.HeadCircle.Visible = true
+                                            else
+                                                pool.HeadCircle.Visible = false
+                                            end
+                                        else
+                                            pool.HeadCircle.Visible = false
+                                        end
+                                    end
+                                else
+                                    for i = 1, #pool.SkelLines do
+                                        if pool.SkelOutlines[i].Visible then pool.SkelOutlines[i].Visible = false end
+                                        if pool.SkelLines[i].Visible then pool.SkelLines[i].Visible = false end
+                                        if pool.JointDots[i].Visible then pool.JointDots[i].Visible = false end
+                                    end
+                                    if pool.HeadCircle and pool.HeadCircle.Visible then pool.HeadCircle.Visible = false end
+                                end
+
+                                -- 4. Health Bar ESP
+                                if ConfigState.HealthBarESP and boxValid then
+                                    local midX = (rawMinX + rawMaxX) * 0.5
+                                    local midY = (rawMinY + rawMaxY) * 0.5
+                                    local bgX, bgY, bgW, bgH
+                                    local fillX, fillY, fillW, fillH
+                                    if hbSide == "Right" then
+                                        bgX, bgY, bgW, bgH = rawMaxX + 5, rawMinY, barW, bh
+                                        fillH = math.max(1, bh * dispRatio)
+                                        fillX, fillY, fillW = bgX, rawMaxY - fillH, barW
+                                    elseif hbSide == "Bottom" then
+                                        bgX, bgY, bgW, bgH = rawMinX, rawMaxY + 5, bw, barW
+                                        fillW = math.max(1, bw * dispRatio)
+                                        fillX, fillY, fillH = bgX, bgY, barW
+                                    elseif hbSide == "Top" then
+                                        bgX, bgY, bgW, bgH = rawMinX, rawMinY - 5 - barW, bw, barW
+                                        fillW = math.max(1, bw * dispRatio)
+                                        fillX, fillY, fillH = bgX, bgY, barW
+                                    else
+                                        bgX, bgY, bgW, bgH = rawMinX - 6 - barW, rawMinY, barW, bh
+                                        fillH = math.max(1, bh * dispRatio)
+                                        fillX, fillY, fillW = bgX, rawMaxY - fillH, barW
+                                    end
+
+                                    local showOutline = (ConfigState.HealthBarOutline ~= false) or (ConfigState.HealthBarGlow == true)
+                                    if pool.HealthOutline then
+                                        if showOutline then
+                                            pool.HealthOutline.Position = Vector2.new(bgX - 1, bgY - 1)
+                                            pool.HealthOutline.Size = Vector2.new(bgW + 2, bgH + 2)
+                                            pool.HealthOutline.Color = ConfigState.HealthBarGlow and baseHpCol or Theme.Black
+                                            pool.HealthOutline.Transparency = ConfigState.HealthBarGlow and 0.65 or 0.85
+                                            pool.HealthOutline.Visible = true
+                                        else
+                                            pool.HealthOutline.Visible = false
+                                        end
+                                    end
+                                    if pool.HealthBg then
+                                        pool.HealthBg.Position = Vector2.new(bgX, bgY)
+                                        pool.HealthBg.Size = Vector2.new(bgW, bgH)
+                                        pool.HealthBg.Color = Theme.Black
+                                        pool.HealthBg.Transparency = 0.75
+                                        pool.HealthBg.Visible = true
+                                    end
+                                    if pool.HealthFill then
+                                        pool.HealthFill.Position = Vector2.new(fillX, fillY)
+                                        pool.HealthFill.Size = Vector2.new(fillW, fillH)
+                                        pool.HealthFill.Color = baseHpCol
+                                        pool.HealthFill.Transparency = (ConfigState.HealthLowFlash and dispRatio <= 0.28)
+                                            and (1 - 0.35 * (0.5 + 0.5 * math.sin(espAnimClock * 12)))
+                                            or 1
+                                        pool.HealthFill.Visible = (dispRatio > 0)
+                                    end
+                                    if pool.HealthText then
+                                        if ConfigState.HealthNumber then
+                                            pool.HealthText.Text = tostring(hpInt)
+                                            pool.HealthText.Color = baseHpCol
+                                            pool.HealthText.Center = true
+                                            pool.HealthText.Size = 11
+                                            if hbSide == "Right" then
+                                                pool.HealthText.Position = Vector2.new(bgX + barW + 12, fillY)
+                                            elseif hbSide == "Bottom" then
+                                                pool.HealthText.Position = Vector2.new(midX, bgY + barW + 4)
+                                            elseif hbSide == "Top" then
+                                                pool.HealthText.Position = Vector2.new(midX, bgY - 13)
+                                            else
+                                                pool.HealthText.Position = Vector2.new(bgX - 12, fillY)
+                                            end
+                                            pool.HealthText.Visible = true
+                                        else
+                                            pool.HealthText.Visible = false
+                                        end
+                                    end
+                                else
+                                    if pool.HealthOutline and pool.HealthOutline.Visible then pool.HealthOutline.Visible = false end
+                                    if pool.HealthBg and pool.HealthBg.Visible then pool.HealthBg.Visible = false end
+                                    if pool.HealthFill and pool.HealthFill.Visible then pool.HealthFill.Visible = false end
+                                    if pool.HealthText and pool.HealthText.Visible then pool.HealthText.Visible = false end
+                                end
+
+                                -- 5. Snapline Tracers
+                                if ConfigState.Tracers and pool.Tracer then
+                                    local fromPos
+                                    if ConfigState.TracerOrigin == "Center" then
+                                        fromPos = aimOrigin
+                                    elseif ConfigState.TracerOrigin == "Bottom" then
+                                        fromPos = Vector2.new(vp.X * 0.5, vp.Y)
+                                    else
+                                        fromPos = Vector2.new(vp.X * 0.5, 0)
+                                    end
+                                    local targetPt = boxValid
+                                        and Vector2.new((rawMinX + rawMaxX) * 0.5, (rawMinY + rawMaxY) * 0.5)
+                                        or Vector2.new(screenPos.X, screenPos.Y)
+                                    pool.Tracer.From = fromPos
+                                    pool.Tracer.To = targetPt
+                                    pool.Tracer.Color = displayCol
+                                    pool.Tracer.Thickness = 1.2
+                                    pool.Tracer.Visible = true
+                                elseif pool.Tracer and pool.Tracer.Visible then
+                                    pool.Tracer.Visible = false
+                                end
+                            else
+                                -- Calibrated ScreenGui Fallback (if Drawing API is unavailable)
+                                if not tagData.Overlay3D.Visible then
+                                    tagData.Overlay3D.Visible = true
+                                end
+                                local minX = (rawMinX - ovOffX) * invScaleX
+                                local maxX = (rawMaxX - ovOffX) * invScaleX
+                                local minY = (rawMinY - ovOffY) * invScaleY
+                                local maxY = (rawMaxY - ovOffY) * invScaleY
+
+                                if tagData.ScreenTag then
+                                    local showScreenTag = boxValid and ConfigState.ESP
+                                    if showScreenTag then
+                                        tagData.ScreenTag.TextColor3 = displayCol
+                                        tagData.ScreenTag.Font = wantFont
+                                        tagData.ScreenTag.TextSize = wantTextSize
+                                        tagData.ScreenTag.TextStrokeTransparency = wantStrokeTrans
+                                        tagData.ScreenTag.Position = UDim2.fromOffset((minX + maxX) * 0.5, minY - 4)
+                                    end
+                                    if tagData.ScreenTag.Visible ~= showScreenTag then
+                                        tagData.ScreenTag.Visible = showScreenTag
+                                    end
+                                end
+
+                                if boxActive and boxValid then
+                                    tagData.Box3DVisible = true
+                                    local boxLines = tagData.Box3DLines
+                                    if espBoxMode == "2D Box" then
+                                        local tl = Vector2.new(minX, minY)
+                                        local tr = Vector2.new(maxX, minY)
+                                        local br = Vector2.new(maxX, maxY)
+                                        local bl = Vector2.new(minX, maxY)
+                                        drawLineFrame(boxLines[1], tl, tr, boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[2], tr, br, boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[3], br, bl, boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[4], bl, tl, boxCol, edgeThick, ovVp)
+                                        for i = 5, 12 do if boxLines[i].Visible then boxLines[i].Visible = false end end
+                                    elseif espBoxMode == "Corner Box" then
+                                        local cLen = math.clamp((maxX - minX) * 0.28, 2, 22)
+                                        local cHei = math.clamp((maxY - minY) * 0.24, 2, 24)
+                                        drawLineFrame(boxLines[1], Vector2.new(minX, minY), Vector2.new(minX + cLen, minY), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[2], Vector2.new(minX, minY), Vector2.new(minX, minY + cHei), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[3], Vector2.new(maxX, minY), Vector2.new(maxX - cLen, minY), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[4], Vector2.new(maxX, minY), Vector2.new(maxX, minY + cHei), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[5], Vector2.new(minX, maxY), Vector2.new(minX + cLen, maxY), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[6], Vector2.new(minX, maxY), Vector2.new(minX, maxY - cHei), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[7], Vector2.new(maxX, maxY), Vector2.new(maxX - cLen, maxY), boxCol, edgeThick, ovVp)
+                                        drawLineFrame(boxLines[8], Vector2.new(maxX, maxY), Vector2.new(maxX, maxY - cHei), boxCol, edgeThick, ovVp)
+                                        for i = 9, 12 do if boxLines[i].Visible then boxLines[i].Visible = false end end
+                                    else
+                                        for eIdx, edge in ipairs(BOX_3D_EDGES) do
+                                            local pA, pB, okSeg = projectClippedSegment(camera, camPos, camLook, worldCorners[edge[1]], worldCorners[edge[2]])
+                                            if okSeg then
+                                                local oA = Vector2.new((pA.X - ovOffX) * invScaleX, (pA.Y - ovOffY) * invScaleY)
+                                                local oB = Vector2.new((pB.X - ovOffX) * invScaleX, (pB.Y - ovOffY) * invScaleY)
+                                                drawLineFrame(boxLines[eIdx], oA, oB, boxCol, edgeThick, ovVp)
+                                            elseif boxLines[eIdx].Visible then
+                                                boxLines[eIdx].Visible = false
+                                            end
+                                        end
+                                    end
+                                elseif tagData.Box3DVisible then
+                                    for i = 1, #tagData.Box3DLines do tagData.Box3DLines[i].Visible = false end
+                                    tagData.Box3DVisible = false
+                                end
+
+                                if ConfigState.SkeletonESP then
+                                    tagData.SkeletonVisible = true
+                                    local boneThick = math.clamp(tonumber(ConfigState.SkeletonBoneThickness) or 2, 1, 6)
+                                    local cachedJoints = tagData.CachedJointPairs
+                                    for bIdx = 1, #SKELETON_JOINTS do
+                                        local pair = cachedJoints and cachedJoints[bIdx]
+                                        local sLine = tagData.SkeletonLines[bIdx]
+                                        if pair and pair.PartA and pair.PartB and pair.PartA.Parent and pair.PartB.Parent then
+                                            local pA, pB, okBone = projectClippedSegment(camera, camPos, camLook, pair.PartA.Position, pair.PartB.Position)
+                                            if okBone then
+                                                local oA = Vector2.new((pA.X - ovOffX) * invScaleX, (pA.Y - ovOffY) * invScaleY)
+                                                local oB = Vector2.new((pB.X - ovOffX) * invScaleX, (pB.Y - ovOffY) * invScaleY)
+                                                drawLineFrame(sLine, oA, oB, displayCol, boneThick, ovVp)
+                                            else
+                                                sLine.Visible = false
+                                            end
+                                        else
+                                            sLine.Visible = false
+                                        end
+                                    end
+                                elseif tagData.SkeletonVisible then
+                                    for i = 1, #tagData.SkeletonLines do tagData.SkeletonLines[i].Visible = false end
+                                    tagData.SkeletonVisible = false
+                                end
+
+                                if ConfigState.HealthBarESP and boxValid then
+                                    local boxW = math.clamp(maxX - minX, 4, ovVp.X * 1.5)
+                                    local boxH = math.clamp(maxY - minY, 6, ovVp.Y * 1.5)
+                                    local midX = (minX + maxX) * 0.5
+                                    local midY = (minY + maxY) * 0.5
+                                    if hbSide == "Right" then
+                                        tagData.HealthBarBg.AnchorPoint = Vector2.new(0, 0.5)
+                                        tagData.HealthBarBg.Position = UDim2.fromOffset(maxX + 5, midY)
+                                        tagData.HealthBarBg.Size = UDim2.fromOffset(barW, boxH)
+                                        tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 1)
+                                        tagData.HealthBarFill.Position = UDim2.fromScale(0, 1)
+                                        tagData.HealthBarFill.Size = UDim2.fromScale(1, dispRatio)
+                                    elseif hbSide == "Bottom" then
+                                        tagData.HealthBarBg.AnchorPoint = Vector2.new(0.5, 0)
+                                        tagData.HealthBarBg.Position = UDim2.fromOffset(midX, maxY + 5)
+                                        tagData.HealthBarBg.Size = UDim2.fromOffset(boxW, barW)
+                                        tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 0)
+                                        tagData.HealthBarFill.Position = UDim2.fromScale(0, 0)
+                                        tagData.HealthBarFill.Size = UDim2.fromScale(dispRatio, 1)
+                                    elseif hbSide == "Top" then
+                                        tagData.HealthBarBg.AnchorPoint = Vector2.new(0.5, 1)
+                                        tagData.HealthBarBg.Position = UDim2.fromOffset(midX, minY - 5)
+                                        tagData.HealthBarBg.Size = UDim2.fromOffset(boxW, barW)
+                                        tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 0)
+                                        tagData.HealthBarFill.Position = UDim2.fromScale(0, 0)
+                                        tagData.HealthBarFill.Size = UDim2.fromScale(dispRatio, 1)
+                                    else
+                                        tagData.HealthBarBg.AnchorPoint = Vector2.new(1, 0.5)
+                                        tagData.HealthBarBg.Position = UDim2.fromOffset(minX - 6, midY)
+                                        tagData.HealthBarBg.Size = UDim2.fromOffset(barW, boxH)
+                                        tagData.HealthBarFill.AnchorPoint = Vector2.new(0, 1)
+                                        tagData.HealthBarFill.Position = UDim2.fromScale(0, 1)
+                                        tagData.HealthBarFill.Size = UDim2.fromScale(1, dispRatio)
+                                    end
+                                    tagData.HealthBarFill.BackgroundColor3 = baseHpCol
+                                    tagData.HealthBarBg.Visible = true
+                                elseif tagData.HealthBarBg and tagData.HealthBarBg.Visible then
+                                    tagData.HealthBarBg.Visible = false
+                                end
+
+                                if ConfigState.Tracers then
+                                    local fromPos
+                                    if ConfigState.TracerOrigin == "Center" then
+                                        fromPos = Vector2.new((aimOrigin.X - ovOffX) * invScaleX, (aimOrigin.Y - ovOffY) * invScaleY)
+                                    elseif ConfigState.TracerOrigin == "Bottom" then
+                                        fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y - ovOffY) * invScaleY)
+                                    else
+                                        fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, -ovOffY * invScaleY)
+                                    end
+                                    local targetPt = boxValid
+                                        and Vector2.new((minX + maxX) * 0.5, (minY + maxY) * 0.5)
+                                        or Vector2.new((screenPos.X - ovOffX) * invScaleX, (screenPos.Y - ovOffY) * invScaleY)
+                                    drawLineFrame(tagData.Tracer, fromPos, targetPt, displayCol, 1.1, ovVp)
+                                elseif tagData.Tracer.Visible then
+                                    tagData.Tracer.Visible = false
                                 end
                             end
-                        else
-                            if tagData.HealthBarBg.Visible then
-                                tagData.HealthBarBg.Visible = false
-                            end
-                            if tagData.HealthNumberLabel and tagData.HealthNumberLabel.Visible then
-                                tagData.HealthNumberLabel.Visible = false
-                            end
-                        end
-
-                        if ConfigState.Tracers then
-                            local fromPos
-                            if ConfigState.TracerOrigin == "Center" then
-                                fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y * 0.5 - ovOffY) * invScaleY)
-                            elseif ConfigState.TracerOrigin == "Bottom" then
-                                fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, (vp.Y - ovOffY) * invScaleY)
-                            else
-                                fromPos = Vector2.new((vp.X * 0.5 - ovOffX) * invScaleX, -ovOffY * invScaleY)
-                            end
-                            local targetPt = boxValid
-                                and Vector2.new((minX + maxX) * 0.5, (minY + maxY) * 0.5)
-                                or Vector2.new((screenPos.X - ovOffX) * invScaleX, (screenPos.Y - ovOffY) * invScaleY)
-                            drawLineFrame(tagData.Tracer, fromPos, targetPt, displayCol, 1.1, ovVp)
-                        elseif tagData.Tracer.Visible then
-                            tagData.Tracer.Visible = false
-                        end
                         end
                     end
                 end
@@ -8954,7 +9451,7 @@ local function getClosestTarget(camera)
     local closestNormal, bestNormalScore = nil, math.huge
     local closestPriority, bestPriorityScore = nil, math.huge
     local closestNormalModel, closestPriorityModel = nil, nil
-    local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+    local center = getAimOrigin(camera)
     local useWallCheck = (ConfigState.AimbotWallCheck == true)
     local targetMode = ConfigState.FovTargetMode or "Closest to Crosshair"
     local hitParts = ConfigState.TargetParts
@@ -14586,7 +15083,14 @@ end)()
     end)
     createToggle(CombatTab, "FOV Circle", false, function(val)
         ConfigState.ShowFOV = val
-        UI.FovCircle.Visible = val
+        if State.canUseDrawing then
+            UI.FovCircle.Visible = false
+            if not val and UI.DrawingFov then
+                updateDrawingFovRing(UI.DrawingFov, false, Vector2.zero, 85, "Still", Theme.White, Theme.White, 0, 0)
+            end
+        else
+            UI.FovCircle.Visible = val
+        end
     end)
     createSlider(CombatTab, "FOV Radius", 10, 240, 85, 1, "px", function(val)
         ConfigState.FOVRadius = val
@@ -14807,7 +15311,10 @@ end)()
     createToggle(CombatTab, "Fov Circle", false, function(val)
         ConfigState.SilentShowFOV = val
         if UI.SilentFovCircle then
-            UI.SilentFovCircle.Visible = val
+            UI.SilentFovCircle.Visible = (not State.canUseDrawing) and val or false
+        end
+        if not val and UI.DrawingSilentFov then
+            updateDrawingFovRing(UI.DrawingSilentFov, false, Vector2.zero, 135, "Still", Theme.White, Theme.White, 0, 0)
         end
     end)
     createSlider(CombatTab, "Fov Slider", 10, 450, 135, 5, "px", function(val)
@@ -15261,7 +15768,7 @@ end)()
         local closestHum = nil
         local closestWalls = nil
         local shortestDist = tonumber(ConfigState.SilentFOVRadius) or 135
-        local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+        local center = getAimOrigin(camera)
         local useWallCheck = (ConfigState.AimbotWallCheck == true)
         local useWallBang = (ConfigState.SilentWallBang == true)
         local maxWalls = math.clamp(tonumber(ConfigState.SilentWallBangMaxWalls) or 2, 1, 3)
@@ -21273,6 +21780,21 @@ end)()
 
         -- 2. Execute universal restore helpers
         pcall(clearESP)
+        pcall(function()
+            for espKey in pairs(State.espObjects or {}) do
+                releasePlayerESP(espKey)
+            end
+        end)
+        pcall(function()
+            if UI.DrawingFov then
+                destroyDrawingFovRing(UI.DrawingFov)
+                UI.DrawingFov = nil
+            end
+            if UI.DrawingSilentFov then
+                destroyDrawingFovRing(UI.DrawingSilentFov)
+                UI.DrawingSilentFov = nil
+            end
+        end)
         pcall(restoreAllHitboxes)
         pcall(restoreNoClipCollisions)
         pcall(restoreAntiFlingCollisions)
@@ -22220,75 +22742,109 @@ do
             camera.FieldOfView = ConfigState.CamFOV
         end
 
-        local camVp = camera.ViewportSize
-        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset(UI.OverlayContainer or UI.OverlayScreenGui or UI.ScreenGui, camVp)
-        local vpCenterPos = UDim2.fromOffset((camVp.X * 0.5 - ovOffX) * invSX, (camVp.Y * 0.5 - ovOffY) * invSY)
-        if UI.FovCircle and UI.FovCircle.Position ~= vpCenterPos then
-            UI.FovCircle.Position = vpCenterPos
-        end
-        if UI.SilentFovCircle and UI.SilentFovCircle.Position ~= vpCenterPos then
-            UI.SilentFovCircle.Position = vpCenterPos
-        end
-        if UI.CrosshairContainer and UI.CrosshairContainer.Position ~= vpCenterPos then
-            UI.CrosshairContainer.Position = vpCenterPos
+        local aimOrigin = getAimOrigin(camera)
+        local ovOffX, ovOffY, invSX, invSY = getOverlayTransform(camera)
+        local overlayCenterPos = UDim2.fromOffset((aimOrigin.X - ovOffX) * invSX, (aimOrigin.Y - ovOffY) * invSY)
+
+        if UI.CrosshairContainer and UI.CrosshairContainer.Position ~= overlayCenterPos then
+            UI.CrosshairContainer.Position = overlayCenterPos
         end
 
-        if UI.FovCircle.Visible ~= ConfigState.ShowFOV then
-            UI.FovCircle.Visible = ConfigState.ShowFOV
-        end
-        if UI.FovCircle.Visible and UI.FovOuterStroke then
+        if State.canUseDrawing and UI.DrawingFov then
+            if UI.FovCircle and UI.FovCircle.Visible then
+                UI.FovCircle.Visible = false
+            end
             local aimRad = tonumber(ConfigState.FOVRadius) or 85
-            local aimTargetSize = UDim2.fromOffset((aimRad * 2) * invSX, (aimRad * 2) * invSY)
-            if UI.FovCircle.Size ~= aimTargetSize then
-                UI.FovCircle.Size = aimTargetSize
+            updateDrawingFovRing(
+                UI.DrawingFov,
+                ConfigState.ShowFOV == true,
+                aimOrigin,
+                aimRad,
+                ConfigState.FovVisualMode or "Still",
+                ConfigState.FovColor or Theme.White,
+                ConfigState.FovGradientColor or Color3.fromRGB(55, 55, 68),
+                animClock,
+                0
+            )
+        else
+            if UI.FovCircle and UI.FovCircle.Position ~= overlayCenterPos then
+                UI.FovCircle.Position = overlayCenterPos
             end
-            UI.FovOuterStroke.Thickness = 1.6 + 0.45 * math.sin(animClock * 4.2)
-            local fovMode = ConfigState.FovVisualMode or "Still"
-            local baseCol = ConfigState.FovColor or Theme.White
-            if fovMode == "Rainbow" then
-                local h = (animClock * 0.45) % 1
-                local c1 = hsvToColor3(h, 0.9, 1)
-                local c2 = hsvToColor3((h + 0.33) % 1, 0.9, 1)
-                local c3 = hsvToColor3((h + 0.66) % 1, 0.9, 1)
-                UI.FovOuterStroke.Color = c1
-                if UI.FovGradient then
-                    UI.FovGradient.Color = ColorSequence.new({
-                        ColorSequenceKeypoint.new(0.0, c1),
-                        ColorSequenceKeypoint.new(0.5, c2),
-                        ColorSequenceKeypoint.new(1.0, c3),
-                    })
+            if UI.FovCircle.Visible ~= ConfigState.ShowFOV then
+                UI.FovCircle.Visible = ConfigState.ShowFOV
+            end
+            if UI.FovCircle.Visible and UI.FovOuterStroke then
+                local aimRad = tonumber(ConfigState.FOVRadius) or 85
+                local aimTargetSize = UDim2.fromOffset((aimRad * 2) * invSX, (aimRad * 2) * invSY)
+                if UI.FovCircle.Size ~= aimTargetSize then
+                    UI.FovCircle.Size = aimTargetSize
                 end
-            elseif fovMode == "Gradient" or fovMode == "Gradiant" then
-                local edgeCol = ConfigState.FovGradientColor or Color3.fromRGB(55, 55, 68)
-                UI.FovOuterStroke.Color = Color3.fromRGB(255, 255, 255)
-                if UI.FovGradient then
-                    UI.FovGradient.Color = ColorSequence.new({
-                        ColorSequenceKeypoint.new(0.0, edgeCol),
-                        ColorSequenceKeypoint.new(0.35, edgeCol),
-                        ColorSequenceKeypoint.new(0.5, baseCol),
-                        ColorSequenceKeypoint.new(0.65, edgeCol),
-                        ColorSequenceKeypoint.new(1.0, edgeCol),
-                    })
-                end
-            elseif fovMode == "Pulse" then
-                local pulseAlpha = 0.4 + 0.6 * (0.5 + 0.5 * math.sin(animClock * 5.0))
-                local darkCol = Color3.new(baseCol.R * 0.25, baseCol.G * 0.25, baseCol.B * 0.25)
-                UI.FovOuterStroke.Color = darkCol:Lerp(baseCol, pulseAlpha)
-                UI.FovOuterStroke.Thickness = 1.3 + 1.2 * pulseAlpha
-                if UI.FovGradient then
-                    UI.FovGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
-                end
-            else
-                -- Still (Plain Solid Color FOV)
-                UI.FovOuterStroke.Color = baseCol
-                if UI.FovGradient then
-                    UI.FovGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
+                UI.FovOuterStroke.Thickness = 1.6 + 0.45 * math.sin(animClock * 4.2)
+                local fovMode = ConfigState.FovVisualMode or "Still"
+                local baseCol = ConfigState.FovColor or Theme.White
+                if fovMode == "Rainbow" then
+                    local h = (animClock * 0.45) % 1
+                    local c1 = hsvToColor3(h, 0.9, 1)
+                    local c2 = hsvToColor3((h + 0.33) % 1, 0.9, 1)
+                    local c3 = hsvToColor3((h + 0.66) % 1, 0.9, 1)
+                    UI.FovOuterStroke.Color = c1
+                    if UI.FovGradient then
+                        UI.FovGradient.Color = ColorSequence.new({
+                            ColorSequenceKeypoint.new(0.0, c1),
+                            ColorSequenceKeypoint.new(0.5, c2),
+                            ColorSequenceKeypoint.new(1.0, c3),
+                        })
+                    end
+                elseif fovMode == "Gradient" or fovMode == "Gradiant" then
+                    local edgeCol = ConfigState.FovGradientColor or Color3.fromRGB(55, 55, 68)
+                    UI.FovOuterStroke.Color = Color3.fromRGB(255, 255, 255)
+                    if UI.FovGradient then
+                        UI.FovGradient.Color = ColorSequence.new({
+                            ColorSequenceKeypoint.new(0.0, edgeCol),
+                            ColorSequenceKeypoint.new(0.35, edgeCol),
+                            ColorSequenceKeypoint.new(0.5, baseCol),
+                            ColorSequenceKeypoint.new(0.65, edgeCol),
+                            ColorSequenceKeypoint.new(1.0, edgeCol),
+                        })
+                    end
+                elseif fovMode == "Pulse" then
+                    local pulseAlpha = 0.4 + 0.6 * (0.5 + 0.5 * math.sin(animClock * 5.0))
+                    local darkCol = Color3.new(baseCol.R * 0.25, baseCol.G * 0.25, baseCol.B * 0.25)
+                    UI.FovOuterStroke.Color = darkCol:Lerp(baseCol, pulseAlpha)
+                    UI.FovOuterStroke.Thickness = 1.3 + 1.2 * pulseAlpha
+                    if UI.FovGradient then
+                        UI.FovGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
+                    end
+                else
+                    UI.FovOuterStroke.Color = baseCol
+                    if UI.FovGradient then
+                        UI.FovGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
+                    end
                 end
             end
         end
 
-        -- Silent Aim FOV Circle & Target Update
-        if UI.SilentFovCircle then
+        -- Silent Aim FOV Circle Update
+        if State.canUseDrawing and UI.DrawingSilentFov then
+            if UI.SilentFovCircle and UI.SilentFovCircle.Visible then
+                UI.SilentFovCircle.Visible = false
+            end
+            local silentRad = tonumber(ConfigState.SilentFOVRadius) or 135
+            updateDrawingFovRing(
+                UI.DrawingSilentFov,
+                ConfigState.SilentShowFOV == true,
+                aimOrigin,
+                silentRad,
+                ConfigState.SilentFovVisualMode or "Still",
+                ConfigState.SilentFovColor or Color3.fromRGB(255, 90, 120),
+                ConfigState.SilentFovGradientColor or Color3.fromRGB(65, 45, 70),
+                animClock,
+                0.25
+            )
+        elseif UI.SilentFovCircle then
+            if UI.SilentFovCircle.Position ~= overlayCenterPos then
+                UI.SilentFovCircle.Position = overlayCenterPos
+            end
             local showSilent = (ConfigState.SilentShowFOV == true)
             if UI.SilentFovCircle.Visible ~= showSilent then
                 UI.SilentFovCircle.Visible = showSilent
