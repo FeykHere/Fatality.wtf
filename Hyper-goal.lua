@@ -84,8 +84,8 @@ local CONFIG_INDEX_FILE = CONFIG_FOLDER .. "/ConfigIndex.json"
 local AUTO_LOAD_FILE = CONFIG_FOLDER .. "/AutoLoadConfig.txt"
 local AUTO_LOAD_TELEPORT_FILE = CONFIG_FOLDER .. "/AutoLoadTeleport.txt"
 local CHANGELOG_SEEN_FILE = FS_FOLDER .. "/SeenChangelogVersion.txt"
-local CHANGELOG_VERSION = "v4.8"
-local CHANGELOG_DATE = "Dec 21, 2026"
+local CHANGELOG_VERSION = "v4.9"
+local CHANGELOG_DATE = "Dec 22, 2026"
 local WAYPOINTS_FILE = FS_FOLDER .. "/Waypoints_" .. CURRENT_PLACE_ID .. ".json"
 
 local function resolveFsFn(name)
@@ -619,6 +619,7 @@ local ConfigState = {
     AutoLoadScript = false,
     -- Hyper Goal: Aim
     HGSilentAim = false,
+    HGAntiCheatSafe = true,
     HGAutoCurve = false,
     HGTargetDirection = "Smart (Least Guarded)",
     HGCurveStrength = 180,
@@ -1803,19 +1804,19 @@ do
     })
 
     createChangelogGroup(2, "[+] Added Features", Color3.fromRGB(72, 245, 148), {
+        "[+] Anti-Cheat Safe Mode (syncs S.eye, payload.eye, payload.n & Arena.aim/target for CheatPanel bypass)",
+        "[+] Clamp-Safe Auto Curve (curves around defenders using legal post-clamp angles with 0 aim mismatch)",
+        "[+] Humanized Press-to-Kick Timing Jitter (defeats CheatPanel <6ms script variance detector cleanly)",
         "[+] True Saved Inventory Unlock All + Local-Only Goal/KO/Arch/Ball/Title Visuals",
-        "[+] Auto Kick Jump-Kick + Near-Post Auto-Positioning for high & fast incoming balls",
-        "[+] Glowing Red-Black Animated Gradient for Ronaldo AI Style",
         "[+] Custom Ball Trail (5 styles + color picker) & Custom Kick Sound (7 presets)",
-        "[+] Full Hyper Goal Engine (Silent Aim, 78° Curve, Ronaldo/Aggressive/Balanced AI)",
     })
 
     createChangelogGroup(3, "[*] Fixed", Color3.fromRGB(105, 205, 255), {
+        "[*] Updated Kick payload & updateAim hooks for latest Hyper Goal (S.eye, #S.A.sides, Game.S.sentIn)",
         "[*] Overhauled Auto Dive with velocity-matched diveTo & 3D segment capsule lock (zero missed or backwards dives)",
         "[*] Overhauled Auto Kick Jump-Kick lookahead + true workspace gravity air prediction for high shots",
-        "[*] Overhauled Auto Rebound Combo to verify capsule reach before suppressing finisher kick",
         "[*] Overhauled Auto Play & Pro Movement with deadbanded athletic strides, shooter-look pre-stepping & pass AI",
-        "[*] Upgraded Ronaldo AI style with a true glowing neon crimson-black aura gradient",
+        "[*] Cleared stale Free-Kick Wall ESP timers cleanly across arena transitions",
     })
 
     local function closeChangelogModal()
@@ -9732,6 +9733,8 @@ local HG = {
     LastKickFireAt = 0,
     LastDiveFireAt = 0,
     LastAbilityFireAt = 0,
+    ShotTimingSeq = nil,
+    ShotTimingJitter = 0.064,
     GlovesActiveTill = 0,
     WasSpeedEnabled = false,
     DesiredMoveDir = nil,
@@ -9936,6 +9939,23 @@ do
         return "Balanced"
     end
 
+    local function isWallActiveOnSide(sideIdx)
+        if type(sideIdx) ~= "number" then
+            return false
+        end
+        if HG.ActiveWalls[sideIdx] and os.clock() < HG.ActiveWalls[sideIdx] then
+            return true
+        end
+        local fx = HG.Modules and HG.Modules.Fx
+        if fx and type(fx.walls) == "table" then
+            local w = fx.walls[sideIdx]
+            if w and w.Parent then
+                return true
+            end
+        end
+        return false
+    end
+
     -- Select best opponent side and unguarded goal spot (with 5x3 grid, velocity lead, wall dodge, chaos tiny, multi-angle curve & bounce pitch)
     local function computeSmartAim(fromPos, forceSmart)
         local M = HG.Modules
@@ -9965,6 +9985,10 @@ do
         local ballR = (M.Config.BALL.r or 2.05) * bigScale
         local margin = ballR + (M.Config.BALL.margin or 0.5)
         local nowClk = os.clock()
+        local acSafePreview = (ConfigState.HGAntiCheatSafe ~= false)
+        local shotStylePreview = ConfigState.HGShotStyle or "Default"
+        local camNow = workspace.CurrentCamera
+        local rootNow = (Game.body and Game.body.root and Game.body.root.Position) or fromPos or A.mid or Vector3.zero
 
         local candidates = {}
         if wantSmartSide then
@@ -9992,7 +10016,11 @@ do
                 maxX = math.max(0.5, maxX * 0.42)
                 maxY = math.min(maxY, 5.0)
             end
-            local wallActive = HG.ActiveWalls[side.i] and (nowClk < HG.ActiveWalls[side.i])
+            local wallActive = isWallActiveOnSide(side.i)
+            local eyePreview = rootNow + side.n * 14 + Vector3.new(0, 7, 0)
+            if camNow and (camNow.CFrame.Position - side.c):Dot(side.n) > 1.5 and (camNow.CFrame.Position - rootNow).Magnitude <= 35 then
+                eyePreview = camNow.CFrame.Position
+            end
 
             local defenders = {}
             if info and info.sides and info.sides[side.i] and info.sides[side.i].who then
@@ -10042,6 +10070,13 @@ do
                         if dd < minDefDist then minDefDist = dd end
                     end
                     local cornerScore = minDefDist + (cy > (minY + maxY) * 0.5 and 1.4 or 0)
+                    if acSafePreview then
+                        if shotStylePreview == "Clean Laser (No Bounce)" and (worldPt - eyePreview).Unit.Y < -0.082 then
+                            cornerScore = cornerScore - 6.0
+                        elseif shotStylePreview == "Ground Skip Bounce" and cy <= minY + 0.5 then
+                            cornerScore = cornerScore + 3.5
+                        end
+                    end
                     if wallActive and math.abs(cx) < 5.8 and cy < 8.8 then
                         cornerScore = cornerScore - 22
                     end
@@ -10051,8 +10086,8 @@ do
                     end
                 end
             else
-                -- Smart (Least Guarded): full 3x3 grid + corner precision
-                local xFracs = { -0.98, -0.52, 0, 0.52, 0.98 }
+                -- Smart (Least Guarded): full 5x3 grid + corner precision
+                local xFracs = { -1.0, -0.52, 0, 0.52, 1.0 }
                 local yBot = math.min(maxY, minY + 0.35)
                 local yMid = (minY + maxY) * 0.52
                 local yTop = math.max(minY, maxY - 0.22)
@@ -10070,6 +10105,13 @@ do
                         end
                         local shelfBonus = (cy == yTop and (isRonaldo and 2.6 or 1.8) or 0) + (math.abs(xf) > 0.8 and (isRonaldo and 1.65 or (isAggressive and 1.4 or 1.1)) or 0)
                         local spotScore = minDefDist + shelfBonus
+                        if acSafePreview then
+                            if shotStylePreview == "Clean Laser (No Bounce)" and (worldPt - eyePreview).Unit.Y < -0.082 then
+                                spotScore = spotScore - 6.0
+                            elseif shotStylePreview == "Ground Skip Bounce" and cy <= minY + 0.5 then
+                                spotScore = spotScore + 3.5
+                            end
+                        end
                         if wallActive and math.abs(cx) < 5.8 and cy < 8.8 then
                             spotScore = spotScore - 26
                         end
@@ -10115,89 +10157,212 @@ do
             return nil
         end
 
-        local targetWorld = bestSide.c + bestSide.r * bestAimX + Vector3.new(0, bestAimY, 0)
         local p0 = fromPos or (Game.body and Game.body.root and Game.body.root.Position) or bestSide.c
+        local rootPos = (Game.body and Game.body.root and Game.body.root.Position) or p0
+        local baseMargin = ((M.Config and M.Config.BALL and M.Config.BALL.r) or 2.05) + ((M.Config and M.Config.BALL and M.Config.BALL.margin) or 0.5)
+        local baseMaxX = math.max(0.5, bestSide.w * 0.5 - baseMargin)
+        local baseMinY = math.max(0.5, baseMargin - 0.3)
+        local baseMaxY = math.max(baseMinY + 0.5, bestSide.h - baseMargin)
+        bestAimX = math.clamp(bestAimX, -baseMaxX, baseMaxX)
+        bestAimY = math.clamp(bestAimY, baseMinY, baseMaxY)
+
+        local targetWorld = bestSide.c + bestSide.r * bestAimX + Vector3.new(0, bestAimY, 0)
         local toGoal = targetWorld - p0
         local flatToGoal = Vector3.new(toGoal.X, 0, toGoal.Z)
         local flatDist = flatToGoal.Magnitude
         local baseDir = (flatDist > 0.1) and flatToGoal.Unit or (-bestSide.n)
-        local finalLook = baseDir
 
-        -- Auto Curve + Curve Strength (100% - 500%) + Ronaldo max 78-deg crazy curve arc sweep
-        local wantCurve = ConfigState.HGAutoCurve or (playStyle ~= nil)
-        if wantCurve then
-            local strengthPct = math.clamp(tonumber(ConfigState.HGCurveStrength) or 180, 100, 500)
-            local deg = math.clamp(24 + (strengthPct - 100) / 400 * 54, 15, 78)
-            if isRonaldo then
-                deg = 78
-            elseif isAggressive then
-                deg = math.max(deg, 62)
-            elseif playStyle == "Balanced" then
-                deg = math.max(deg, 42)
+        local acSafe = (ConfigState.HGAntiCheatSafe ~= false)
+        local cam = workspace.CurrentCamera
+        local useEye = rootPos - baseDir * 14 + Vector3.new(0, 7, 0)
+        if cam then
+            local camPos = cam.CFrame.Position
+            if (camPos - bestSide.c):Dot(bestSide.n) > 1.5 and (camPos - rootPos).Magnitude <= 35 then
+                useEye = camPos
             end
-            local defaultSign = (bestAimX >= 0) and -1 or 1
-            local chosenRad = defaultSign * math.rad(deg)
-            if ConfigState.HGFakeShot and not isRonaldo then
-                chosenRad = ((bestAimX >= 0) and 1 or -1) * math.rad(deg)
-            elseif #allPitchDefenders > 0 or isRonaldo then
-                local candidateAngles = isRonaldo and {
-                    defaultSign * 78,
-                    -defaultSign * 78,
-                    defaultSign * 66,
-                    -defaultSign * 66,
-                    defaultSign * 52,
-                    -defaultSign * 52,
-                } or {
-                    defaultSign * deg,
-                    -defaultSign * deg,
-                    defaultSign * math.min(deg, 46),
-                    -defaultSign * math.min(deg, 46),
-                }
-                local targetWallActive = HG.ActiveWalls[bestSide.i] and (nowClk < HG.ActiveWalls[bestSide.i])
-                local wallCenter = targetWallActive and (bestSide.c + bestSide.n * 3.0 + Vector3.new(0, 3.6, 0)) or nil
-                local bestClr = -1e9
-                for idxAng, candDeg in ipairs(candidateAngles) do
-                    local radTest = math.rad(candDeg)
-                    local lookTest = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), radTest) * baseDir).Unit
-                    local probe1 = p0 + lookTest * math.min(18, flatDist * 0.32)
-                    local probe2 = p0:Lerp(targetWorld, 0.54) + lookTest * 9
-                    local probe3 = p0:Lerp(targetWorld, 0.78) + lookTest * 4
-                    local minD = 120
-                    for _, d in ipairs(allPitchDefenders) do
-                        local d1 = (d.pos - probe1).Magnitude - d.reachPen
-                        local d2 = (d.pos - probe2).Magnitude - d.reachPen
-                        local d3 = (d.pos - probe3).Magnitude - d.reachPen
-                        local dm = math.min(d1, d2, d3)
-                        if dm < minD then minD = dm end
-                    end
-                    if wallCenter then
-                        local wClr = math.min((probe2 - wallCenter).Magnitude, (probe3 - wallCenter).Magnitude)
-                        if wClr < 8.5 then
-                            minD = minD - (8.5 - wClr) * 2.5
-                        end
-                    end
-                    local curveBonus = isRonaldo and (math.abs(candDeg) / 78 * 1.4 - (idxAng - 1) * 0.05) or 0
-                    if (minD + curveBonus) > bestClr then
-                        bestClr = minD + curveBonus
-                        chosenRad = radTest
+        end
+        local directLook = (targetWorld - useEye).Magnitude > 0.1 and (targetWorld - useEye).Unit or baseDir
+        local finalLook = acSafe and directLook or baseDir
+
+        local function isLookConsistentWithAim(candLook, reqX, reqY)
+            if not (M.Arena and M.Arena.aim) then
+                return true
+            end
+            if candLook:Dot(-bestSide.n) < 0.08 then
+                return false
+            end
+            if M.Arena.target then
+                local okT, tgtIdx = pcall(M.Arena.target, A, rootPos, candLook, mySideIdx)
+                if okT and tgtIdx ~= bestSide.i then
+                    return false
+                end
+                if (p0 - rootPos).Magnitude > 0.5 then
+                    local okTP, tgtIdxP = pcall(M.Arena.target, A, p0, candLook, mySideIdx)
+                    if okTP and tgtIdxP ~= bestSide.i then
+                        return false
                     end
                 end
             end
-            finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), chosenRad) * baseDir).Unit
-        elseif ConfigState.HGFakeShot then
-            local sign = (bestAimX >= 0) and 1 or -1
-            finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), sign * math.rad(68)) * baseDir).Unit
+            local okA, chkX, chkY = pcall(M.Arena.aim, bestSide, useEye, candLook)
+            if not okA then
+                return false
+            end
+            return math.abs((chkX or 0) - reqX) <= 0.10 and math.abs((chkY or 0) - reqY) <= 0.10
         end
 
-        -- Shot Style pitch control (Clean Laser vs adaptive Ground Skip Bounce)
-        local shotStyle = ConfigState.HGShotStyle or "Default"
-        if shotStyle == "Clean Laser (No Bounce)" then
-            finalLook = Vector3.new(finalLook.X, math.max(0.08, finalLook.Y), finalLook.Z).Unit
-        elseif shotStyle == "Ground Skip Bounce" then
-            local groundY = (A.mid and A.mid.Y or 0) + (M.Chaos and M.Chaos.more and M.Chaos.more(bigScale) or 0) + ballR
-            local heightAboveGround = math.max(0.6, p0.Y - groundY)
-            local reqPitchY = -math.clamp(heightAboveGround / math.max(5.0, flatDist * 0.42), 0.16, 0.56)
-            finalLook = Vector3.new(finalLook.X, reqPitchY, finalLook.Z).Unit
+        if acSafe and M.Arena and M.Arena.target then
+            local okT, tgtIdx = pcall(M.Arena.target, A, rootPos, directLook, mySideIdx)
+            if okT and tgtIdx ~= bestSide.i then
+                useEye = rootPos - baseDir * 14 + Vector3.new(0, 7, 0)
+                directLook = (targetWorld - useEye).Unit
+                finalLook = directLook
+            end
+        end
+
+        -- Auto Curve + Curve Strength (100% - 500%) + Clamp-Safe Anti-Cheat Curve
+        local wantCurve = ConfigState.HGAutoCurve or (playStyle ~= nil)
+        if acSafe then
+            if wantCurve and math.abs(bestAimX) >= baseMaxX - 0.5 then
+                -- Only curve outward past the targeted goalpost where Arena.aim clamps back to (±baseMaxX, bestAimY)
+                local strengthPct = math.clamp(tonumber(ConfigState.HGCurveStrength) or 180, 100, 500)
+                local maxOut = isRonaldo and 42 or math.clamp(8 + (strengthPct - 100) / 400 * 34, 8, 42)
+                if isAggressive then maxOut = math.max(maxOut, 30) end
+                local edgeSign = (bestAimX >= 0) and 1 or -1
+                local edgeTargetX = edgeSign * baseMaxX
+                local targetWallActive = isWallActiveOnSide(bestSide.i)
+                local wallCenter = targetWallActive and (bestSide.c + bestSide.n * 3.0 + Vector3.new(0, 3.6, 0)) or nil
+                local bestClr = -1e9
+                local bestCandLook = directLook
+                for _, frac in ipairs({ 0.0, 0.35, 0.65, 1.0 }) do
+                    local candPt = bestSide.c + bestSide.r * (edgeSign * (baseMaxX + maxOut * frac)) + Vector3.new(0, bestAimY, 0)
+                    local candLook = (candPt - useEye).Unit
+                    local reqX = (frac == 0) and bestAimX or edgeTargetX
+                    if isLookConsistentWithAim(candLook, reqX, bestAimY) then
+                        local probe1 = p0 + candLook * math.min(18, flatDist * 0.32)
+                        local probe2 = p0:Lerp(targetWorld, 0.54) + candLook * 9
+                        local probe3 = p0:Lerp(targetWorld, 0.78) + candLook * 4
+                        local minD = 120
+                        for _, d in ipairs(allPitchDefenders) do
+                            local d1 = (d.pos - probe1).Magnitude - d.reachPen
+                            local d2 = (d.pos - probe2).Magnitude - d.reachPen
+                            local d3 = (d.pos - probe3).Magnitude - d.reachPen
+                            local dm = math.min(d1, d2, d3)
+                            if dm < minD then minD = dm end
+                        end
+                        if wallCenter then
+                            local wClr = math.min((probe2 - wallCenter).Magnitude, (probe3 - wallCenter).Magnitude)
+                            if wClr < 8.5 then
+                                minD = minD - (8.5 - wClr) * 2.5
+                            end
+                        end
+                        local curvePref = (frac > 0 and (isRonaldo and 1.25 or 0.45) * frac or 0)
+                        if (minD + curvePref) > bestClr then
+                            bestClr = minD + curvePref
+                            bestCandLook = candLook
+                        end
+                    end
+                end
+                finalLook = bestCandLook
+            end
+
+            -- Safe Shot Style pitch control (clamped at top/bottom bounds so Arena.aim stays exact)
+            local shotStyle = ConfigState.HGShotStyle or "Default"
+            if shotStyle == "Clean Laser (No Bounce)" and finalLook.Y < -0.082 then
+                local lifted = Vector3.new(finalLook.X, -0.080, finalLook.Z).Unit
+                if isLookConsistentWithAim(lifted, bestAimX, bestAimY) then
+                    finalLook = lifted
+                end
+            elseif shotStyle == "Ground Skip Bounce" and bestAimY <= baseMinY + 0.5 then
+                local lowVirtPt = bestSide.c + bestSide.r * bestAimX + Vector3.new(0, baseMinY - 8.0, 0)
+                local lowCand = (lowVirtPt - useEye).Unit
+                if lowCand.Y < -0.092 and isLookConsistentWithAim(lowCand, bestAimX, bestAimY) then
+                    finalLook = lowCand
+                end
+            end
+
+            if M.Arena and M.Arena.aim then
+                local okSync, syncX, syncY = pcall(M.Arena.aim, bestSide, useEye, finalLook)
+                if okSync and type(syncX) == "number" and type(syncY) == "number" then
+                    bestAimX = syncX
+                    bestAimY = syncY
+                    targetWorld = bestSide.c + bestSide.r * bestAimX + Vector3.new(0, bestAimY, 0)
+                end
+            end
+        else
+            if wantCurve then
+                local strengthPct = math.clamp(tonumber(ConfigState.HGCurveStrength) or 180, 100, 500)
+                local deg = math.clamp(24 + (strengthPct - 100) / 400 * 54, 15, 78)
+                if isRonaldo then
+                    deg = 78
+                elseif isAggressive then
+                    deg = math.max(deg, 62)
+                elseif playStyle == "Balanced" then
+                    deg = math.max(deg, 42)
+                end
+                local defaultSign = (bestAimX >= 0) and -1 or 1
+                local chosenRad = defaultSign * math.rad(deg)
+                if ConfigState.HGFakeShot and not isRonaldo then
+                    chosenRad = ((bestAimX >= 0) and 1 or -1) * math.rad(deg)
+                elseif #allPitchDefenders > 0 or isRonaldo then
+                    local candidateAngles = isRonaldo and {
+                        defaultSign * 78,
+                        -defaultSign * 78,
+                        defaultSign * 66,
+                        -defaultSign * 66,
+                        defaultSign * 52,
+                        -defaultSign * 52,
+                    } or {
+                        defaultSign * deg,
+                        -defaultSign * deg,
+                        defaultSign * math.min(deg, 46),
+                        -defaultSign * math.min(deg, 46),
+                    }
+                    local targetWallActive = isWallActiveOnSide(bestSide.i)
+                    local wallCenter = targetWallActive and (bestSide.c + bestSide.n * 3.0 + Vector3.new(0, 3.6, 0)) or nil
+                    local bestClr = -1e9
+                    for idxAng, candDeg in ipairs(candidateAngles) do
+                        local radTest = math.rad(candDeg)
+                        local lookTest = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), radTest) * baseDir).Unit
+                        local probe1 = p0 + lookTest * math.min(18, flatDist * 0.32)
+                        local probe2 = p0:Lerp(targetWorld, 0.54) + lookTest * 9
+                        local probe3 = p0:Lerp(targetWorld, 0.78) + lookTest * 4
+                        local minD = 120
+                        for _, d in ipairs(allPitchDefenders) do
+                            local d1 = (d.pos - probe1).Magnitude - d.reachPen
+                            local d2 = (d.pos - probe2).Magnitude - d.reachPen
+                            local d3 = (d.pos - probe3).Magnitude - d.reachPen
+                            local dm = math.min(d1, d2, d3)
+                            if dm < minD then minD = dm end
+                        end
+                        if wallCenter then
+                            local wClr = math.min((probe2 - wallCenter).Magnitude, (probe3 - wallCenter).Magnitude)
+                            if wClr < 8.5 then
+                                minD = minD - (8.5 - wClr) * 2.5
+                            end
+                        end
+                        local curveBonus = isRonaldo and (math.abs(candDeg) / 78 * 1.4 - (idxAng - 1) * 0.05) or 0
+                        if (minD + curveBonus) > bestClr then
+                            bestClr = minD + curveBonus
+                            chosenRad = radTest
+                        end
+                    end
+                end
+                finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), chosenRad) * baseDir).Unit
+            elseif ConfigState.HGFakeShot then
+                local sign = (bestAimX >= 0) and 1 or -1
+                finalLook = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), sign * math.rad(68)) * baseDir).Unit
+            end
+
+            -- Shot Style pitch control (Clean Laser vs adaptive Ground Skip Bounce)
+            local shotStyle = ConfigState.HGShotStyle or "Default"
+            if shotStyle == "Clean Laser (No Bounce)" then
+                finalLook = Vector3.new(finalLook.X, math.max(0.08, finalLook.Y), finalLook.Z).Unit
+            elseif shotStyle == "Ground Skip Bounce" then
+                local groundY = (A.mid and A.mid.Y or 0) + (M.Chaos and M.Chaos.more and M.Chaos.more(bigScale) or 0) + ballR
+                local heightAboveGround = math.max(0.6, p0.Y - groundY)
+                local reqPitchY = -math.clamp(heightAboveGround / math.max(5.0, flatDist * 0.42), 0.16, 0.56)
+                finalLook = Vector3.new(finalLook.X, reqPitchY, finalLook.Z).Unit
+            end
         end
 
         return {
@@ -10206,6 +10371,7 @@ do
             x = bestAimX,
             y = bestAimY,
             look = finalLook,
+            eye = useEye,
             worldPt = targetWorld,
         }
     end
@@ -10221,13 +10387,17 @@ do
         if not aim then
             return nil
         end
-        if ConfigState.HGSilentAim or ConfigState.HGAutoPlay then
+        local acSafe = (ConfigState.HGAntiCheatSafe ~= false)
+        if ConfigState.HGSilentAim or ConfigState.HGAutoPlay or acSafe then
             S.target = aim.target
             S.aimX = aim.x
             S.aimY = aim.y
         elseif ConfigState.HGWallDodge then
             S.aimX = aim.x
             S.aimY = aim.y
+        end
+        if aim.eye then
+            S.eye = aim.eye
         end
         S.look = aim.look
         return aim
@@ -10298,8 +10468,23 @@ do
             local lookYaw = math.clamp(goalDir:Cross(passDir).Y, -0.94, 0.94)
             local clampedAngle = math.clamp(math.asin(lookYaw), -math.rad(75), math.rad(75))
             aim.look = (CFrame.fromAxisAngle(Vector3.new(0, 1, 0), clampedAngle) * goalDir).Unit
-            aim.x = 0
-            aim.y = 0.25
+            if ConfigState.HGAntiCheatSafe ~= false and M.Arena and M.Arena.aim and aim.eye then
+                if M.Arena.target then
+                    local okT, passTgt = pcall(M.Arena.target, S.A, p0, aim.look, S.mySide)
+                    if okT and type(passTgt) == "number" and passTgt > 0 and S.A.sides[passTgt] then
+                        aim.target = passTgt
+                        aim.side = S.A.sides[passTgt]
+                    end
+                end
+                local okA, px, py = pcall(M.Arena.aim, aim.side, aim.eye, aim.look)
+                if okA and type(px) == "number" and type(py) == "number" then
+                    aim.x = px
+                    aim.y = py
+                end
+            else
+                aim.x = 0
+                aim.y = 0.25
+            end
         end
         return aim
     end
@@ -10356,6 +10541,9 @@ do
         local M = HG.Modules
         local Game = M.Game
         if not (Game and Game.inPlay and Game.inPlay()) then
+            return false
+        end
+        if Game.S and Game.S.sentIn then
             return false
         end
         if Game.noOwn and Game.noOwn() then
@@ -10656,6 +10844,10 @@ do
                         payload.q = "perfect"
                         payload.air = true
                     end
+                    local acSafe = (ConfigState.HGAntiCheatSafe ~= false)
+                    if payload.n == nil and Game.S and Game.S.A and Game.S.A.sides then
+                        payload.n = #Game.S.A.sides
+                    end
                     if ConfigState.HGSilentAim or ConfigState.HGAutoPlay then
                         local aim = computeSmartAim(payload.p0, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
                         if aim then
@@ -10663,16 +10855,29 @@ do
                             payload.x = aim.x
                             payload.y = aim.y
                             payload.look = aim.look
+                            if aim.eye then
+                                payload.eye = aim.eye
+                            end
                         end
                     elseif ConfigState.HGAutoCurve or ConfigState.HGFakeShot or (ConfigState.HGShotStyle and ConfigState.HGShotStyle ~= "Default") or ConfigState.HGWallDodge then
                         local aim = computeSmartAim(payload.p0, false)
                         if aim then
                             payload.look = aim.look
-                            if ConfigState.HGWallDodge then
+                            if aim.eye then
+                                payload.eye = aim.eye
+                            end
+                            if acSafe then
+                                payload.target = aim.target
+                                payload.x = aim.x
+                                payload.y = aim.y
+                            elseif ConfigState.HGWallDodge then
                                 payload.x = aim.x
                                 payload.y = aim.y
                             end
                         end
+                    end
+                    if acSafe and payload.eye == nil and Game.S and Game.S.eye then
+                        payload.eye = Game.S.eye
                     end
                 end
                 return origKick(seq, tau, payload)
@@ -10987,6 +11192,10 @@ do
 
         if not HG.GameOnRegistered and type(Game.on) == "function" then
             HG.GameOnRegistered = true
+            Game.on("arena", function()
+                if HG.Unloaded then return end
+                table.clear(HG.ActiveWalls)
+            end)
             Game.on("wall", function(sideIdx, on, dur)
                 if HG.Unloaded then return end
                 if type(sideIdx) == "number" then
@@ -11865,7 +12074,7 @@ do
                 placeBeam(gPool[6], pR, pR + Vector3.new(0, gh, 0), zoneCol, 0.32, 0.25)
                 placeBeam(gPool[7], pL + Vector3.new(0, gh, 0), pR + Vector3.new(0, gh, 0), zoneCol, 0.32, 0.25)
                 local wp = ensureWallPool(side.i)
-                if HG.ActiveWalls[side.i] and os.clock() < HG.ActiveWalls[side.i] then
+                if isWallActiveOnSide(side.i) then
                     wp.CFrame = CFrame.lookAt(side.c + side.n * 3 + Vector3.new(0, 4, 0), side.c + side.n * 10 + Vector3.new(0, 4, 0))
                     wp.Transparency = 0.62
                 else
@@ -12291,6 +12500,9 @@ do
                     S.target = aim.target
                     S.aimX = aim.x
                     S.aimY = aim.y
+                    if aim.eye then
+                        S.eye = aim.eye
+                    end
                     S.look = aim.look
                 else
                     applyAimToGameState(hrp.Position + Vector3.new(0, 0.4, 0), true)
@@ -12723,6 +12935,12 @@ do
                 end
             end
 
+            if HG.ShotTimingSeq ~= S.seq then
+                HG.ShotTimingSeq = S.seq
+                HG.ShotTimingJitter = (ConfigState.HGAntiCheatSafe ~= false) and (0.016 + math.random() * 0.068) or 0.072
+            end
+            local acLead = HG.ShotTimingJitter or 0.072
+
             local wantPerfect = ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay
             local timeToMin = math.max(0, (minTau - curTau) / rate)
             local timeToIdeal = enterIdealTau and math.max(0, (enterIdealTau - curTau) / rate) or 99
@@ -12739,9 +12957,9 @@ do
             if not waitRiseForHighJumpKick then
                 if curDist <= idealThresh then
                     shouldKick = true
-                elseif timeToIdeal <= (0.075 + pingLeadSec) and minDist <= perfectThresh then
+                elseif timeToIdeal <= (acLead + pingLeadSec) and minDist <= perfectThresh then
                     shouldKick = true
-                elseif minDist <= perfectThresh and timeToMin <= (0.08 + pingLeadSec) and (not wantPerfect or timeToMin <= (0.072 + pingLeadSec) or curDist <= perfectThresh + 0.35) then
+                elseif minDist <= perfectThresh and timeToMin <= (math.max(0.03, acLead) + pingLeadSec) and (not wantPerfect or timeToMin <= (acLead + pingLeadSec) or curDist <= perfectThresh + 0.35) then
                     shouldKick = true
                 elseif not gettingCloser and curDist <= reachThresh and (not wantPerfect or curDist <= perfectThresh + 0.55 or timeLeft <= 0.085) then
                     shouldKick = true
@@ -13329,6 +13547,9 @@ do
     local aimSec = UI.createSectionBox(MainTab, "Aim", "Left")
     createToggle(aimSec, "Silent Aim", false, function(val)
         ConfigState.HGSilentAim = val
+    end)
+    createToggle(aimSec, "Anti-Cheat Safe Mode", true, function(val)
+        ConfigState.HGAntiCheatSafe = val
     end)
     createToggle(aimSec, "Auto Curve", false, function(val)
         ConfigState.HGAutoCurve = val
