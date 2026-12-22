@@ -1195,6 +1195,16 @@ do
     if not overlayGuiRoot then
         pcall(function() OverlayScreenGui.Parent = guiParent end)
     end
+    pcall(function()
+        OverlayScreenGui.IgnoreGuiInset = true
+        if Enum.ScreenInsets then
+            OverlayScreenGui.ScreenInsets = Enum.ScreenInsets.None
+        end
+        if Enum.SafeAreaCompatibility then
+            OverlayScreenGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+        end
+        OverlayScreenGui.ClipToDeviceSafeArea = false
+    end)
     UI.OverlayScreenGui = OverlayScreenGui
 
     local OverlayContainer = Instance.new("Frame")
@@ -7252,15 +7262,13 @@ local function getViewportOriginOffset(guiObj, vp)
     local ox, oy = 0, 0
     local absSize = refGui and refGui.AbsoluteSize
     local hasValidSize = (absSize and absSize.X > 10 and absSize.Y > 10)
-    local fullSpan = (vp and vp.X > 0 and vp.Y > 0 and hasValidSize and absSize.X >= (vp.X - 2) and absSize.Y >= (vp.Y - 2))
-
-    -- IgnoreGuiInset = true frames span full ViewportSize while Roblox still reports negative AbsolutePosition.Y (-58/-36);
-    -- never subtract negative AbsolutePosition or overlays shift downwards by +TopBarInset.
-    if fullSpan then
+    if not hasValidSize then
         return 0, 0, 1, 1
     end
 
-    if refGui and refGui.AbsolutePosition and hasValidSize then
+    -- Check strictly positive AbsolutePosition first (in case an ancestor shifts the overlay down even at full size).
+    -- Never use negative AbsolutePosition (-58/-36), which Roblox reports when IgnoreGuiInset = true is working properly.
+    if refGui and refGui.AbsolutePosition then
         local pPos = refGui.AbsolutePosition
         if pPos.X >= 0.5 then
             ox = pPos.X
@@ -7270,23 +7278,17 @@ local function getViewportOriginOffset(guiObj, vp)
         end
     end
 
-    if ox == 0 and oy == 0 and vp and vp.X > 0 and vp.Y > 0 and hasValidSize then
-        if absSize.X < (vp.X - 2) or absSize.Y < (vp.Y - 2) then
-            local okInset, tl, br = pcall(function()
-                return GuiService and GuiService:GetGuiInset()
-            end)
-            if okInset and tl then
-                local brX = (br and br.X) or 0
-                local brY = (br and br.Y) or 0
-                if absSize.X < (vp.X - brX - 2) then
-                    ox = (tl.X > 0) and tl.X or ((vp.X - absSize.X) * 0.5)
-                end
-                if absSize.Y < (vp.Y - brY - 2) then
-                    oy = (tl.Y > 0) and tl.Y or (vp.Y - absSize.Y - brY)
-                end
-            elseif absSize.Y < (vp.Y - 2) then
-                oy = vp.Y - absSize.Y
-            end
+    if vp and vp.X > 0 and vp.Y > 0 and (absSize.X < (vp.X - 2) or absSize.Y < (vp.Y - 2)) then
+        local okInset, tl, br = pcall(function()
+            return GuiService and GuiService:GetGuiInset()
+        end)
+        local brX = (okInset and br and br.X) or 0
+        local brY = (okInset and br and br.Y) or 0
+        if ox == 0 and absSize.X < (vp.X - brX - 2) then
+            ox = (okInset and tl and tl.X > 0) and tl.X or ((vp.X - absSize.X) * 0.5)
+        end
+        if oy == 0 and absSize.Y < (vp.Y - brY - 2) then
+            oy = (okInset and tl and tl.Y > 0) and tl.Y or (vp.Y - absSize.Y - brY)
         end
     end
     return ox, oy, 1, 1
