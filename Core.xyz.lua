@@ -39,6 +39,7 @@ local CoreGui = safeGetService("CoreGui")
 local Lighting = safeGetService("Lighting")
 local HttpService = safeGetService("HttpService")
 local TeleportService = safeGetService("TeleportService")
+local GuiService = safeGetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
 if not LocalPlayer then
@@ -258,11 +259,15 @@ do
             RunService:UnbindFromRenderStep("CoreXYZ_ESPSync")
         end
     end)
-    local existingGui = guiParent and guiParent:FindFirstChild("CoreXYZ_Universal")
-    if existingGui then
-        pcall(function()
-            existingGui:Destroy()
-        end)
+    for _, container in ipairs({ guiParent, LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"), CoreGui }) do
+        if container then
+            pcall(function()
+                for _, remName in ipairs({ "CoreXYZ_Universal", "CoreXYZ_Overlays" }) do
+                    local existing = container:FindFirstChild(remName)
+                    if existing then existing:Destroy() end
+                end
+            end)
+        end
     end
     pcall(function()
         local oldWeatherPart = workspace and workspace:FindFirstChild("CoreXyz_WeatherEmitterPart")
@@ -1113,6 +1118,18 @@ local function getResponsiveScale()
 end
 
 do
+    local ancestorSG = nil
+    pcall(function()
+        if guiParent then
+            if guiParent:IsA("ScreenGui") then
+                ancestorSG = guiParent
+            elseif guiParent.FindFirstAncestorWhichIsA then
+                ancestorSG = guiParent:FindFirstAncestorWhichIsA("ScreenGui")
+            end
+        end
+    end)
+    UI.AncestorScreenGui = ancestorSG
+
     local ScreenGui = Instance.new("ScreenGui")
     ScreenGui.Name = "CoreXYZ_Universal"
     ScreenGui.ResetOnSpawn = false
@@ -1127,12 +1144,24 @@ do
         ScreenGui.ClipToDeviceSafeArea = false
     end)
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    ScreenGui.Parent = guiParent
     UI.ScreenGui = ScreenGui
 
-    local OverlayContainer = Instance.new("Folder")
-    OverlayContainer.Name = "Overlays"
-    OverlayContainer.Parent = ScreenGui
+    local OverlayContainer = Instance.new("Frame")
+    OverlayContainer.Name = "CoreXYZ_Overlays"
+    OverlayContainer.Size = UDim2.fromScale(1, 1)
+    OverlayContainer.Position = UDim2.fromScale(0, 0)
+    OverlayContainer.BackgroundTransparency = 1
+    OverlayContainer.BorderSizePixel = 0
+    OverlayContainer.Active = false
+    OverlayContainer.ClipsDescendants = false
+    OverlayContainer.ZIndex = 2
+    if ancestorSG then
+        OverlayContainer.Parent = guiParent
+        ScreenGui.Parent = guiParent
+    else
+        ScreenGui.Parent = guiParent
+        OverlayContainer.Parent = ScreenGui
+    end
     UI.OverlayContainer = OverlayContainer
 
     local OverlayProbe = Instance.new("Frame")
@@ -7174,18 +7203,47 @@ local CORE_ESP_BODY_PARTS = {
 
 local function getViewportOriginOffset(guiObj, vp)
     local probe = UI and UI.OverlayProbe
+    local refGui = (probe and probe.Parent) and probe or (UI and UI.OverlayContainer) or guiObj or (UI and UI.ScreenGui)
+    local ox, oy, invSX, invSY = 0, 0, 1, 1
     if probe and probe.Parent then
         local pSize = probe.AbsoluteSize
         local pPos = probe.AbsolutePosition
         if pSize and pSize.X > 10 and pSize.Y > 10 then
-            return pPos.X, pPos.Y, 100 / pSize.X, 100 / pSize.Y
+            ox, oy = pPos.X, pPos.Y
+            invSX, invSY = 100 / pSize.X, 100 / pSize.Y
+        end
+    elseif refGui and refGui.AbsolutePosition then
+        ox, oy = refGui.AbsolutePosition.X, refGui.AbsolutePosition.Y
+    end
+    if ox == 0 and oy == 0 then
+        local anc = UI and UI.AncestorScreenGui
+        if anc and anc.AbsolutePosition then
+            ox, oy = anc.AbsolutePosition.X, anc.AbsolutePosition.Y
         end
     end
-    local targetGui = guiObj or (UI and UI.ScreenGui)
-    if targetGui and targetGui.AbsolutePosition then
-        return targetGui.AbsolutePosition.X, targetGui.AbsolutePosition.Y, 1, 1
+    if ox == 0 and oy == 0 and vp and vp.X > 0 and vp.Y > 0 then
+        local sizeSource = (UI and UI.OverlayContainer and UI.OverlayContainer.Parent and UI.OverlayContainer)
+            or (UI and UI.AncestorScreenGui)
+            or (UI and UI.ScreenGui)
+            or refGui
+        local absSize = sizeSource and sizeSource.AbsoluteSize
+        if absSize and absSize.X > 0 and absSize.Y > 0 and (absSize.X < vp.X - 2 or absSize.Y < vp.Y - 2) then
+            local okInset, tl, br = pcall(function()
+                return GuiService and GuiService:GetGuiInset()
+            end)
+            if okInset and tl then
+                local brX = (br and br.X) or 0
+                local brY = (br and br.Y) or 0
+                if absSize.X < (vp.X - brX - 2) then
+                    ox = tl.X
+                end
+                if absSize.Y < (vp.Y - brY - 2) then
+                    oy = tl.Y
+                end
+            end
+        end
     end
-    return 0, 0, 1, 1
+    return ox, oy, invSX, invSY
 end
 
 local function collectCharacterBodyParts(char, hrp)
@@ -7739,7 +7797,7 @@ local function updateESP(camera, dt)
     local camUp = camCF.UpVector
     if camUp.Magnitude > 0.001 then camUp = camUp.Unit else camUp = Vector3.new(0, 1, 0) end
 
-    local ovOffX, ovOffY, invScaleX, invScaleY = getViewportOriginOffset(UI.ScreenGui, vp)
+    local ovOffX, ovOffY, invScaleX, invScaleY = getViewportOriginOffset(UI.OverlayContainer or UI.ScreenGui, vp)
     local ovVp = (invScaleX == 1 and invScaleY == 1) and vp or Vector2.new(vp.X * invScaleX, vp.Y * invScaleY)
 
     local maxEspDist = math.clamp(tonumber(ConfigState.MaxESPDistance) or 1500, 50, 5000)
@@ -21341,6 +21399,10 @@ end)()
                 pcall(function() UI.HighlightContainer:Destroy() end)
                 UI.HighlightContainer = nil
             end
+            if UI.OverlayContainer then
+                pcall(function() UI.OverlayContainer:Destroy() end)
+                UI.OverlayContainer = nil
+            end
             if UI.ScreenGui then
                 pcall(function() UI.ScreenGui:Destroy() end)
                 UI.ScreenGui = nil
@@ -21359,6 +21421,8 @@ end)()
                     for _, child in ipairs(container:GetChildren()) do
                         local n = child.Name or ""
                         if n == "CoreXYZ_Universal"
+                            or n == "CoreXYZ_Overlays"
+                            or n == "HyperGoal_BoxOverlay"
                             or n == "CoreXYZ_NotificationGui"
                             or n == "CoreXyz_HighlightContainer"
                             or n == "CoreXyz_Chams"
@@ -22102,7 +22166,7 @@ do
         end
 
         local camVp = camera.ViewportSize
-        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset(UI.ScreenGui, camVp)
+        local ovOffX, ovOffY, invSX, invSY = getViewportOriginOffset(UI.OverlayContainer or UI.ScreenGui, camVp)
         local vpCenterPos = UDim2.fromOffset((camVp.X * 0.5 - ovOffX) * invSX, (camVp.Y * 0.5 - ovOffY) * invSY)
         if UI.FovCircle and UI.FovCircle.Position ~= vpCenterPos then
             UI.FovCircle.Position = vpCenterPos
