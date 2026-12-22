@@ -82,8 +82,8 @@ local CONFIG_INDEX_FILE = CONFIG_FOLDER .. "/ConfigIndex.json"
 local AUTO_LOAD_FILE = CONFIG_FOLDER .. "/AutoLoadConfig.txt"
 local AUTO_LOAD_TELEPORT_FILE = CONFIG_FOLDER .. "/AutoLoadTeleport.txt"
 local CHANGELOG_SEEN_FILE = FS_FOLDER .. "/SeenChangelogVersion.txt"
-local CHANGELOG_VERSION = "v4.5"
-local CHANGELOG_DATE = "Dec 9, 2026"
+local CHANGELOG_VERSION = "v4.6"
+local CHANGELOG_DATE = "Dec 21, 2026"
 local WAYPOINTS_FILE = FS_FOLDER .. "/Waypoints_" .. CURRENT_PLACE_ID .. ".json"
 
 local function resolveFsFn(name)
@@ -662,6 +662,8 @@ local State = {
     unloaded = false,
     registeredKeybinds = {},
     listeningKeybindEntry = nil,
+    listeningStartedAt = 0,
+    listeningJustBoundAt = 0,
     sessionStartTime = os.time(),
     sessionKills = 0,
     trackedEnemyDeathStates = {},
@@ -1586,6 +1588,7 @@ do
         "[+] Added Strafe FPS TeammateNametag, Ragdolls & Main_Menu support",
         "[+] Added Universal Silent Aim (FOV, Hit Chance, Prediction & WallBang 1-3 Walls)",
         "[+] Added 6 Custom 3D Bullet Tracer styles with Still/Gradient/Rainbow modes",
+        "[+] Added Mouse Button Keybind support (MB1-MB5) on bracket keybind badges",
     })
 
     createChangelogGroup(2, "[*] Fixed & Improved", Color3.fromRGB(105, 205, 255), {
@@ -4051,22 +4054,32 @@ local function createToggle(page, text, defaultVal, callback, extraOpts)
             kbBtn.Name = "KeybindBadge_" .. tostring(text)
             kbBtn.AnchorPoint = Vector2.new(1, 0.5)
             kbBtn.Position = UDim2.new(1, -rightOffset, 0.5, 0)
-            kbBtn.Size = UDim2.fromOffset(28, 16)
-            kbBtn.BackgroundTransparency = 1
+            kbBtn.Size = UDim2.fromOffset(22, 16)
+            kbBtn.AutomaticSize = Enum.AutomaticSize.X
+            kbBtn.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+            kbBtn.BackgroundTransparency = 0.25
             kbBtn.AutoButtonColor = false
             kbBtn.Font = Enum.Font.Code
-            kbBtn.Text = "[...]"
+            kbBtn.Text = "[ ]"
             kbBtn.TextColor3 = Color3.fromRGB(130, 130, 130)
             kbBtn.TextStrokeTransparency = 0.5
             kbBtn.TextSize = 11
             kbBtn.Visible = isPCDevice()
             kbBtn.ZIndex = 17
             kbBtn.Parent = row
+            addCorner(kbBtn, 4)
+            local kbStroke = addStroke(kbBtn, Color3.fromRGB(48, 48, 56), 1, 0.35)
+            local kbPad = Instance.new("UIPadding")
+            kbPad.PaddingLeft = UDim.new(0, 3)
+            kbPad.PaddingRight = UDim.new(0, 3)
+            kbPad.Parent = kbBtn
 
             keybindEntry = {
                 Name = tostring(text),
                 Button = kbBtn,
+                Stroke = kbStroke,
                 KeyCode = nil,
+                UserInputType = nil,
                 KeyName = nil,
                 Toggle = function()
                     if setState then
@@ -4081,19 +4094,35 @@ local function createToggle(page, text, defaultVal, callback, extraOpts)
                     kbBtn.Visible = false
                     return
                 end
+                if (os.clock() - (State.listeningJustBoundAt or 0)) < 0.25 then
+                    return
+                end
                 if State.listeningKeybindEntry == keybindEntry then
                     State.listeningKeybindEntry = nil
-                    kbBtn.Text = keybindEntry.KeyName and ("[" .. keybindEntry.KeyName .. "]") or "[...]"
+                    kbBtn.Text = keybindEntry.KeyName and ("[" .. keybindEntry.KeyName .. "]") or "[ ]"
                     kbBtn.TextColor3 = keybindEntry.KeyName and Theme.Accent or Color3.fromRGB(130, 130, 130)
+                    if kbStroke then
+                        kbStroke.Color = keybindEntry.KeyName and Theme.Accent or Color3.fromRGB(48, 48, 56)
+                        kbStroke.Transparency = 0.35
+                    end
                 else
                     if State.listeningKeybindEntry and State.listeningKeybindEntry.Button then
                         local prev = State.listeningKeybindEntry
-                        prev.Button.Text = prev.KeyName and ("[" .. prev.KeyName .. "]") or "[...]"
+                        prev.Button.Text = prev.KeyName and ("[" .. prev.KeyName .. "]") or "[ ]"
                         prev.Button.TextColor3 = prev.KeyName and Theme.Accent or Color3.fromRGB(130, 130, 130)
+                        if prev.Stroke then
+                            prev.Stroke.Color = prev.KeyName and Theme.Accent or Color3.fromRGB(48, 48, 56)
+                            prev.Stroke.Transparency = 0.35
+                        end
                     end
                     State.listeningKeybindEntry = keybindEntry
+                    State.listeningStartedAt = os.clock()
                     kbBtn.Text = "[...]"
                     kbBtn.TextColor3 = Theme.White
+                    if kbStroke then
+                        kbStroke.Color = Theme.White
+                        kbStroke.Transparency = 0.05
+                    end
                 end
             end)
         end
@@ -20683,17 +20712,65 @@ end)()
         end
 
         if type(decoded.__Keybinds) == "table" and type(State.registeredConfigControls) == "table" then
+            for _, kb in ipairs(State.registeredKeybinds or {}) do
+                kb.KeyCode = nil
+                kb.UserInputType = nil
+                kb.KeyName = nil
+                if kb.Button then
+                    kb.Button.Text = "[ ]"
+                    kb.Button.TextColor3 = Color3.fromRGB(130, 130, 130)
+                end
+                if kb.Stroke then
+                    kb.Stroke.Color = Color3.fromRGB(48, 48, 56)
+                    kb.Stroke.Transparency = 0.35
+                end
+            end
+            local savedMouseAlias = {
+                MB1 = { Name = "MB1", EnumName = "MouseButton1" },
+                MouseButton1 = { Name = "MB1", EnumName = "MouseButton1" },
+                MB2 = { Name = "MB2", EnumName = "MouseButton2" },
+                MouseButton2 = { Name = "MB2", EnumName = "MouseButton2" },
+                MB3 = { Name = "MB3", EnumName = "MouseButton3" },
+                MouseButton3 = { Name = "MB3", EnumName = "MouseButton3" },
+                MB4 = { Name = "MB4", EnumName = "MouseButton4" },
+                MouseButton4 = { Name = "MB4", EnumName = "MouseButton4" },
+                MB5 = { Name = "MB5", EnumName = "MouseButton5" },
+                MouseButton5 = { Name = "MB5", EnumName = "MouseButton5" },
+            }
             for regKey, kName in pairs(decoded.__Keybinds) do
                 local entry = State.registeredConfigControls[regKey]
                 if entry and entry.Ctrl and type(entry.Ctrl.KeybindEntry) == "table" and type(kName) == "string" and kName ~= "" then
-                    local okK, kc = pcall(function() return Enum.KeyCode[kName] end)
-                    if okK and kc then
-                        local kb = entry.Ctrl.KeybindEntry
-                        kb.KeyCode = kc
-                        kb.KeyName = kName
-                        if kb.Button then
-                            kb.Button.Text = "[" .. kName .. "]"
-                            kb.Button.TextColor3 = Theme.Accent
+                    local kb = entry.Ctrl.KeybindEntry
+                    local mInfo = savedMouseAlias[kName]
+                    if mInfo then
+                        local okM, uit = pcall(function() return Enum.UserInputType[mInfo.EnumName] end)
+                        if okM and uit then
+                            kb.KeyCode = nil
+                            kb.UserInputType = uit
+                            kb.KeyName = mInfo.Name
+                            if kb.Button then
+                                kb.Button.Text = "[" .. mInfo.Name .. "]"
+                                kb.Button.TextColor3 = Theme.Accent
+                            end
+                            if kb.Stroke then
+                                kb.Stroke.Color = Theme.Accent
+                                kb.Stroke.Transparency = 0.35
+                            end
+                        end
+                    else
+                        local okK, kc = pcall(function() return Enum.KeyCode[kName] end)
+                        if okK and kc then
+                            kb.UserInputType = nil
+                            kb.KeyCode = kc
+                            kb.KeyName = kName
+                            if kb.Button then
+                                kb.Button.Text = "[" .. kName .. "]"
+                                kb.Button.TextColor3 = Theme.Accent
+                            end
+                            if kb.Stroke then
+                                kb.Stroke.Color = Theme.Accent
+                                kb.Stroke.Transparency = 0.35
+                            end
                         end
                     end
                 end
@@ -21433,41 +21510,104 @@ local function extractKeyCodeShortName(kc)
     return string.match(s, "Enum%.KeyCode%.(.+)$") or s
 end
 
+local MOUSE_BIND_LABELS = {
+    [Enum.UserInputType.MouseButton1] = "MB1",
+    [Enum.UserInputType.MouseButton2] = "MB2",
+    [Enum.UserInputType.MouseButton3] = "MB3",
+}
+pcall(function()
+    if Enum.UserInputType.MouseButton4 then
+        MOUSE_BIND_LABELS[Enum.UserInputType.MouseButton4] = "MB4"
+    end
+    if Enum.UserInputType.MouseButton5 then
+        MOUSE_BIND_LABELS[Enum.UserInputType.MouseButton5] = "MB5"
+    end
+end)
+
+local function isMouseOverHubGui()
+    local ok, mPos = pcall(function()
+        return UserInputService:GetMouseLocation()
+    end)
+    if not ok or not mPos then
+        return false
+    end
+    local function inside(obj)
+        if not obj or not obj.Visible then
+            return false
+        end
+        local ap = obj.AbsolutePosition
+        local as = obj.AbsoluteSize
+        return mPos.X >= ap.X and mPos.X <= (ap.X + as.X) and mPos.Y >= ap.Y and mPos.Y <= (ap.Y + as.Y)
+    end
+    return inside(UI and UI.MainWindow) or inside(UI and UI.FloatingToggle) or inside(UI and UI.ColorPickerPopup)
+end
+
+local function applyEntryBadgeVisual(entry)
+    if not entry then return end
+    if entry.Button then
+        entry.Button.Text = entry.KeyName and ("[" .. entry.KeyName .. "]") or "[ ]"
+        entry.Button.TextColor3 = entry.KeyName and Theme.Accent or Color3.fromRGB(130, 130, 130)
+    end
+    if entry.Stroke then
+        entry.Stroke.Color = entry.KeyName and Theme.Accent or Color3.fromRGB(48, 48, 56)
+        entry.Stroke.Transparency = 0.35
+    end
+end
+
 local keybindInputBeganFn = function(input, gpe)
-    if State.listeningKeybindEntry and isPCDevice() and input and input.KeyCode then
-        local kName = extractKeyCodeShortName(input.KeyCode)
+    if State.listeningKeybindEntry and isPCDevice() and input then
+        local kName = input.KeyCode and extractKeyCodeShortName(input.KeyCode) or nil
         if kName and kName ~= "Unknown" then
             local entry = State.listeningKeybindEntry
             State.listeningKeybindEntry = nil
+            State.listeningJustBoundAt = os.clock()
             if kName == "Backspace" or kName == "Delete" or kName == "Escape" then
                 entry.KeyCode = nil
+                entry.UserInputType = nil
                 entry.KeyName = nil
-                if entry.Button then
-                    entry.Button.Text = "[...]"
-                    entry.Button.TextColor3 = Theme.Muted
-                end
             else
                 entry.KeyCode = input.KeyCode
+                entry.UserInputType = nil
                 entry.KeyName = kName
-                if entry.Button then
-                    entry.Button.Text = "[" .. kName .. "]"
-                    entry.Button.TextColor3 = Theme.Accent
-                end
             end
+            applyEntryBadgeVisual(entry)
+            return
+        end
+        local uit = input.UserInputType
+        local mName = uit and MOUSE_BIND_LABELS[uit] or nil
+        if mName then
+            if uit == Enum.UserInputType.MouseButton1 and (os.clock() - (State.listeningStartedAt or 0)) < 0.12 then
+                return
+            end
+            local entry = State.listeningKeybindEntry
+            State.listeningKeybindEntry = nil
+            State.listeningJustBoundAt = os.clock()
+            entry.KeyCode = nil
+            entry.UserInputType = uit
+            entry.KeyName = mName
+            applyEntryBadgeVisual(entry)
             return
         end
     end
 
-    if not gpe and State.isAuthorized and isPCDevice() and input and input.KeyCode then
+    if not gpe and State.isAuthorized and isPCDevice() and input then
         if input.KeyCode == Enum.KeyCode.RightShift then
             toggleMainHub()
             return
         end
+        local uit = input.UserInputType
+        local isMb1OverHub = (uit == Enum.UserInputType.MouseButton1) and isMouseOverHubGui()
         for _, entry in ipairs(State.registeredKeybinds) do
+            local matched = false
             if entry.KeyCode ~= nil and input.KeyCode == entry.KeyCode then
-                if entry.Toggle then
-                    entry.Toggle()
+                matched = true
+            elseif entry.UserInputType ~= nil and uit == entry.UserInputType then
+                if not isMb1OverHub then
+                    matched = true
                 end
+            end
+            if matched and entry.Toggle then
+                entry.Toggle()
             end
         end
     end
