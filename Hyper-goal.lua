@@ -12911,8 +12911,9 @@ do
                             end
                         end
 
-                        -- Exact 3D dive capsule verification inside real dive flight window [0.02s .. diveTimeConst + 0.06s]
-                        if dtSample <= diveTimeConst + 0.06 then
+                        -- Exact 3D dive capsule verification inside real dive flight window [0.02s .. diveTimeConst]
+                        local maxDiveSampleDepth = (not pureGkMode and not ConfigState.HGAutoPlay) and math.max(myDepthNow + 3.2, 6.8) or maxDiveBoxDepth
+                        if dtSample <= diveTimeConst and horizD <= 21.0 and depthInBox <= maxDiveSampleDepth then
                             local bestSampleDist, bestSampleTravel, bestSampleTo, bestSampleDir, bestSampleCamLat, bestSampleSpeed = nil, nil, nil, nil, 0, nil
                             -- Priority 1: Pure Left / Right Dive along camRightXZ (triggers native Left/Right Dive animation when |lat| >= 1.20!)
                             if wantSidewaysDive then
@@ -12938,12 +12939,13 @@ do
 
                             if bestSampleDir then
                                 local fitBonus = (diveCapsuleR - bestSampleDist) * 4.2
-                                local sideStyleBonus = (wantSidewaysDive and bestSampleCamLat > 0.65) and 8.0 or 0
+                                local sideStyleBonus = (wantSidewaysDive and bestSampleCamLat > 0.65) and 8.5 or 0
                                 local speedComfort = (bestSampleSpeed and bestSampleSpeed <= diveMaxSpeed) and 1.5 or 0
-                                local centerBonus = -math.abs(dtSample - 0.28) * 3.2
+                                local depthPenalty = -math.max(0, depthInBox - myDepthNow) * 1.4 - math.abs(depthInBox - myDepthNow) * 0.45
+                                local centerBonus = -math.abs(dtSample - 0.22) * 3.0
                                 local descendBonus = (vySample <= 0.08) and 2.5 or 0
                                 local heightBonus = -math.abs(pt.Y - (groundRootY + 4.4)) * 0.55
-                                local dScore = fitBonus + sideStyleBonus + speedComfort + centerBonus + descendBonus + heightBonus - bestSampleTravel * 0.06
+                                local dScore = fitBonus + sideStyleBonus + speedComfort + depthPenalty + centerBonus + descendBonus + heightBonus - bestSampleTravel * 0.06
                                 if dScore > bestDiveScore then
                                     bestDiveScore = dScore
                                     diveTarget = pt
@@ -13249,9 +13251,10 @@ do
 
                 if needDive and not holdForCleanSideDive and useDiveTarget.Y <= maxDiveHeightY + 0.8 then
                     local isHighShot = (useDiveTarget.Y > groundRootY + 3.8 + bigExtra) or ((useDiveTarget.Y - hrp.Position.Y) > 3.2 + bigExtra * 0.5)
+                    local ballCloseForDive = wantReboundDive or (diveTimeLeft <= 0.20) or (liveBallFlatD <= math.clamp((S.speed or 60) * 0.28 + 3.5, 13.0, 26.0))
                     local readyForHighDive = true
 
-                    if isHighShot and diveTimeLeft <= 0.46 and diveTimeLeft > 0.03 then
+                    if isHighShot and ballCloseForDive and diveTimeLeft <= 0.34 and diveTimeLeft > 0.03 then
                         if hum.FloorMaterial ~= Enum.Material.Air then
                             hum.Jump = true
                         end
@@ -13261,13 +13264,14 @@ do
                             HG.DesiredMoveUrgent = true
                             hum:Move(strafeDir, false)
                         end
-                        readyForHighDive = (hum.FloorMaterial == Enum.Material.Air and (hrp.Position.Y >= useDiveTarget.Y - 4.2 - bigExtra or (hrp.AssemblyLinearVelocity.Y <= 12 and hrp.AssemblyLinearVelocity.Y >= -16))) or (diveTimeLeft <= 0.24)
+                        readyForHighDive = (hum.FloorMaterial == Enum.Material.Air and (hrp.Position.Y >= useDiveTarget.Y - 4.2 - bigExtra or (hrp.AssemblyLinearVelocity.Y <= 12 and hrp.AssemblyLinearVelocity.Y >= -16))) or (diveTimeLeft <= 0.22)
                     end
 
-                    -- Tight anti-overshoot window matching exact capsule arrival
-                    local diveTriggerWindow = isHighShot and 0.36 or math.clamp(horizDist / 56 + 0.16, 0.18, diveTimeConst + 0.04)
+                    -- Tight close-range anti-overshoot window matching exact capsule arrival
+                    local needFlyTime = math.max(0.06, (math.max(0, horizDist - diveCapsuleR * 0.7) / math.max(30, diveToMaxSpeed)) + 0.05)
+                    local diveTriggerWindow = isHighShot and 0.28 or math.clamp(needFlyTime, 0.15, 0.33)
 
-                    if readyForHighDive and diveTimeLeft <= diveTriggerWindow and now - HG.LastDiveFireAt >= 0.24 then
+                    if readyForHighDive and ballCloseForDive and diveTimeLeft <= diveTriggerWindow and now - HG.LastDiveFireAt >= 0.24 then
                         if isHighShot and hum.FloorMaterial ~= Enum.Material.Air then
                             hum.Jump = true
                         end
@@ -13306,11 +13310,11 @@ do
         local kickSpotDepth = (kickCheckPos - mySide.c):Dot(mySide.n)
         local diveWinLeft = foundDive and math.max(0, (diveTau - tau) / rate) or 99
         local kickWinLeft = foundKickIntercept and bestKickTime or 99
-        local closeToIntercept = (liveBallDistToMe <= 15.0) or (timeLeft <= 0.36) or (diveWinLeft <= 0.40) or (kickWinLeft <= 0.38)
+        local closeToIntercept = (liveBallDistToMe <= 11.5) or (timeLeft <= 0.30) or (diveWinLeft <= 0.30) or (kickWinLeft <= 0.30)
         local standaloneDiveMove = (not pureGkMode and not ConfigState.HGAutoPlay) and ConfigState.HGAutoDive and isIncoming and closeToIntercept
         local standaloneKickMove = (not pureGkMode and not ConfigState.HGAutoPlay) and ConfigState.HGAutoKick and (
-            (isIncoming and closeToIntercept and (kickSpotDepth <= 12.0 or liveBallDistToMe <= 13.5))
-            or (isPass and (liveBallDistToMe <= 14.0 or bestKickTime <= 0.38))
+            (isIncoming and closeToIntercept and (kickSpotDepth <= 11.0 or liveBallDistToMe <= 11.5))
+            or (isPass and (liveBallDistToMe <= 11.5 or bestKickTime <= 0.30))
         )
 
         local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or standaloneDiveMove or standaloneKickMove)
