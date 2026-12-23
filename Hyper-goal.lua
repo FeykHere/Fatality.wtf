@@ -12601,7 +12601,7 @@ do
                 HG.CommittedMoveTarget = targetPos
             end
             local goalPt = urgentMove and targetPos or HG.CommittedMoveTarget
-            if not HG.SmoothMoveTarget or (HG.SmoothMoveTarget - goalPt).Magnitude > 30 then
+            if not HG.SmoothMoveTarget or HG.SmoothMoveSeq ~= S.seq or (HG.SmoothMoveTarget - goalPt).Magnitude > 30 then
                 HG.SmoothMoveSeq = S.seq
                 HG.SmoothMoveTarget = goalPt
             else
@@ -13295,16 +13295,25 @@ do
             end
         end
 
-        -- 4. Disciplined Positioning Engine (Hold Goal Save Line when ball is far; crisp Left/Right strafe only; step forward only on genuinely short arrivals!)
+        -- 4. Positioning Engine:
+        --    - Auto Goalkeeper AI / Auto Play: full disciplined save-line & bisector positioning
+        --    - Standalone Auto Dive / Auto Kick: 100% free movement while ball is far; auto-positions ONLY when ball is nearby or it's time to kick/dive!
         local liveBallNow = currentBallPos() or Path.at(f, tau)
         local liveBallOff = Vector3.new(liveBallNow.X - mySide.c.X, 0, liveBallNow.Z - mySide.c.Z)
         local liveBallDepth = liveBallOff:Dot(mySide.n)
-        local ballInLateralWindow = isIncoming and (timeLeft <= 1.15 or liveBallDepth <= 22.0)
+        local liveBallDistToMe = Vector3.new(liveBallNow.X - hrp.Position.X, 0, liveBallNow.Z - hrp.Position.Z).Magnitude
         local kickCheckPos = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or saveLineCrossingPos)
         local kickSpotDepth = (kickCheckPos - mySide.c):Dot(mySide.n)
-        local kickNearPost = ballInLateralWindow and (kickSpotDepth <= 11.5)
+        local diveWinLeft = foundDive and math.max(0, (diveTau - tau) / rate) or 99
+        local kickWinLeft = foundKickIntercept and bestKickTime or 99
+        local closeToIntercept = (liveBallDistToMe <= 15.0) or (timeLeft <= 0.36) or (diveWinLeft <= 0.40) or (kickWinLeft <= 0.38)
+        local standaloneDiveMove = (not pureGkMode and not ConfigState.HGAutoPlay) and ConfigState.HGAutoDive and isIncoming and closeToIntercept
+        local standaloneKickMove = (not pureGkMode and not ConfigState.HGAutoPlay) and ConfigState.HGAutoKick and (
+            (isIncoming and closeToIntercept and (kickSpotDepth <= 12.0 or liveBallDistToMe <= 13.5))
+            or (isPass and (liveBallDistToMe <= 14.0 or bestKickTime <= 0.38))
+        )
 
-        local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or (not pureGkMode and isIncoming and ballInLateralWindow and (ConfigState.HGAutoDive or (ConfigState.HGAutoKick and kickNearPost))) or (ConfigState.HGAutoKick and not pureGkMode and isPass and bestKickTime <= 0.85))
+        local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or standaloneDiveMove or standaloneKickMove)
         if shouldAutoMove and not Game.diving() then
             local maxDepth = math.max(5.5, (mySide.depth or 14) - 0.6)
             local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.82)
@@ -13355,28 +13364,31 @@ do
                         urgentMove = (timeLeft <= 0.90)
                     end
                 elseif isIncoming then
-                    -- Incoming shot: NEVER charge forward when ball is far! Strafe Left/Right along defensive line until arrival
                     local kickOnCdNow = now < (Game.cool and Game.cool.kick or 0)
-                    if timeLeft > 0.44 or liveBallDepth > 13.0 then
-                        local trackPt = saveLineCrossingPos
-                        if not ConfigState.HGAutoGoalkeeper and not ConfigState.HGAutoPlay then
-                            -- Standalone Auto Kick/Dive: preserve current goal-line depth and walk strictly Left/Right!
-                            local holdD = math.clamp(myDepthNow, 2.6, 6.2)
-                            desiredPos = clampSaveLinePos(trackPt, holdD, maxPostLat)
-                        else
-                            desiredPos = clampSaveLinePos(trackPt, anchorSaveDepth, maxPostLat)
-                        end
+                    if (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) and (timeLeft > 0.44 or liveBallDepth > 13.0) then
+                        desiredPos = clampSaveLinePos(saveLineCrossingPos, anchorSaveDepth, maxPostLat)
                         urgentMove = (timeLeft <= 0.78)
                     else
                         local rawTarget
-                        if (kickOnCdNow or not foundKickIntercept or (S.speed or 0) >= 85) and (foundDive or foundDiveMoveFallback) then
+                        if (kickOnCdNow or not autoKickActive or not foundKickIntercept or (S.speed or 0) >= 85) and (foundDive or foundDiveMoveFallback) then
                             rawTarget = diveTarget
                         else
                             rawTarget = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or saveLineCrossingPos)
                         end
-                        local stepCap = ((S.speed or 0) < 75 and foundDropZone) and math.min(maxDepth, 6.8) or math.min(maxDepth, 5.6)
-                        desiredPos = clampNearPostPos(rawTarget, stepCap, maxPostLat)
-                        urgentMove = (bestKickTime <= 0.95 or timeLeft <= 0.95)
+                        if not ConfigState.HGAutoGoalkeeper and not ConfigState.HGAutoPlay then
+                            -- Standalone Auto Dive/Auto Kick close-range intercept: keep depth on earlier edge or step into exact contact!
+                            if timeLeft > 0.30 and liveBallDistToMe > 12.5 then
+                                local holdD = math.clamp(myDepthNow, 2.0, math.max(6.2, myDepthNow))
+                                desiredPos = clampSaveLinePos(rawTarget, holdD, maxPostLat)
+                            else
+                                desiredPos = clampNearPostPos(rawTarget, math.min(maxDepth, math.max(myDepthNow + 2.5, 7.2)), maxPostLat)
+                            end
+                            urgentMove = true
+                        else
+                            local stepCap = ((S.speed or 0) < 75 and foundDropZone) and math.min(maxDepth, 6.8) or math.min(maxDepth, 5.6)
+                            desiredPos = clampNearPostPos(rawTarget, stepCap, maxPostLat)
+                            urgentMove = (bestKickTime <= 0.95 or timeLeft <= 0.95)
+                        end
                     end
                 else
                     -- Auto Play pass intercept: step smoothly only if pass drops near our post
