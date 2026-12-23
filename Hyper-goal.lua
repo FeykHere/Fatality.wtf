@@ -630,6 +630,7 @@ local ConfigState = {
     HGAutoKick = false,
     HGAutoReboundCombo = false,
     HGAlwaysPerfect = false,
+    HGPerfectChance = 100,
     HGAutoServe = false,
     HGAutoPass = false,
     HGKickPingComp = true,
@@ -9735,6 +9736,9 @@ local HG = {
     LastAbilityFireAt = 0,
     ShotTimingSeq = nil,
     ShotTimingJitter = 0.064,
+    PerfectRollSeq = nil,
+    PerfectRollWin = true,
+    ConsecutivePerfects = 0,
     CurveDirSeq = nil,
     CurveDirPick = "Up-Right",
     GlovesActiveTill = 0,
@@ -10531,9 +10535,17 @@ do
         return (p - (a + ab * t)).Magnitude
     end
 
-    local function buildSafeDiveTarget(rawTarget, hrpPos, mySide, ballPos, fallbackLook, _ballTangent)
+    local function buildSafeDiveTarget(rawTarget, hrpPos, mySide, ballPos, fallbackLook, _ballTangent, forcedDir)
         local flat = Vector3.new(rawTarget.X - hrpPos.X, 0, rawTarget.Z - hrpPos.Z)
-        if flat.Magnitude >= 1.80 then
+        if forcedDir and forcedDir.Magnitude > 0.1 then
+            local fDir = Vector3.new(forcedDir.X, 0, forcedDir.Z)
+            if fDir.Magnitude > 0.05 then
+                fDir = fDir.Unit
+                local mag = math.max(2.15, flat.Magnitude)
+                return Vector3.new(hrpPos.X + fDir.X * mag, rawTarget.Y, hrpPos.Z + fDir.Z * mag), fDir
+            end
+        end
+        if flat.Magnitude >= 2.05 then
             return rawTarget, flat.Unit
         end
         local dir = nil
@@ -10550,8 +10562,35 @@ do
             local fbFlat = Vector3.new(fb.X, 0, fb.Z)
             dir = (fbFlat.Magnitude > 0.05) and fbFlat.Unit or Vector3.new(0, 0, -1)
         end
-        -- Strictly >= 1.80 horizontal distance so Game.pressDive ALWAYS obeys diveTo (ignoring WASD/joystick)
+        -- Strictly >= 2.15 horizontal distance (pressDive subtracts 1 stud from diveTo magnitude)
         return Vector3.new(hrpPos.X + dir.X * 2.15, rawTarget.Y, hrpPos.Z + dir.Z * 2.15), dir
+    end
+
+    local function resolvePerfectOutcome(S, forcePerfect)
+        local M = HG.Modules
+        local Game = M and M.Game
+        local enabled = (ConfigState.HGAlwaysPerfect == true) or (ConfigState.HGAutoPlay == true) or (forcePerfect == true)
+        if not enabled then
+            return nil
+        end
+        local armed = Game and Game.armed and Game.armed()
+        if armed and armed.id == "rocket" then
+            return true
+        end
+        local chance = math.clamp(math.floor((tonumber(ConfigState.HGPerfectChance) or 100) + 0.5), 1, 100)
+        if chance >= 100 then
+            return true
+        end
+        local seqKey = (S and S.seq) or -1
+        if HG.PerfectRollSeq ~= seqKey then
+            HG.PerfectRollSeq = seqKey
+            if (HG.ConsecutivePerfects or 0) >= 35 then
+                HG.PerfectRollWin = false
+            else
+                HG.PerfectRollWin = (math.random(1, 100) <= chance)
+            end
+        end
+        return HG.PerfectRollWin == true
     end
 
     local function getEquippedAbilityId()
@@ -10854,8 +10893,13 @@ do
                                             local usePos = typeof(p0Arg) == "Vector3" and p0Arg or (Game.body and Game.body.root and (Game.body.root.Position + Vector3.new(0, 0.4, 0))) or nil
                                             applyAimToGameState(usePos, ConfigState.HGAutoPlay and not ConfigState.HGSilentAim)
                                         end
-                                        if (ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay) and type(q) == "string" then
-                                            q = "perfect"
+                                        local perfWin = resolvePerfectOutcome(Game.S, false)
+                                        if type(q) == "string" then
+                                            if perfWin == true then
+                                                q = "perfect"
+                                            elseif perfWin == false and q == "perfect" then
+                                                q = "good"
+                                            end
                                         end
                                     end
                                     return fnDoKick(q, tauArg, p0Arg, ...)
@@ -10872,9 +10916,17 @@ do
             local origKick = Game.backend.kick
             local wrapped = function(seq, tau, payload)
                 if type(payload) == "table" and not HG.Unloaded then
-                    if ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay then
+                    local perfWin = resolvePerfectOutcome(Game.S, false)
+                    if perfWin == true then
                         payload.q = "perfect"
                         payload.air = true
+                    elseif perfWin == false then
+                        payload.q = "good"
+                    end
+                    if payload.q == "perfect" then
+                        HG.ConsecutivePerfects = (HG.ConsecutivePerfects or 0) + 1
+                    else
+                        HG.ConsecutivePerfects = 0
                     end
                     if payload.n == nil and Game.S and Game.S.A and Game.S.A.sides then
                         payload.n = #Game.S.A.sides
@@ -10942,7 +10994,7 @@ do
                     local hrp = Game.body and Game.body.root
                     if not Game.diveTo and S and S.f and not S.f.still and S.f.target == S.mySide and hrp and HG.LastDiveSafeTarget and HG.LastDiveTargetSeq == S.seq then
                         local mySide = (S.A and S.mySide) and S.A.sides[S.mySide] or nil
-                        local safePt, safeDir = buildSafeDiveTarget(HG.LastDiveSafeTarget, hrp.Position, mySide, currentBallPos(), hrp.CFrame.LookVector, HG.LastDiveTangent)
+                        local safePt, safeDir = buildSafeDiveTarget(HG.LastDiveSafeTarget, hrp.Position, mySide, currentBallPos(), hrp.CFrame.LookVector, HG.LastDiveTangent, HG.LastDiveSafeDir)
                         Game.diveTo = safePt
                         HG.ForcedDiveDir = safeDir
                         HG.ForceDiveMoveTill = os.clock() + 0.54
@@ -12539,13 +12591,13 @@ do
             return
         end
 
-        -- Unified smooth athletic movement helper (deadbanded target + clean hysteresis -> ZERO micro-steps!)
+        -- Unified smooth athletic movement helper (deadbanded target + crisp lateral strafing -> ZERO micro-steps!)
         local function applyProSmoothMove(rawGoalPos, urgentMove)
             if not rawGoalPos then return end
             local targetPos = Arena.clamp(mySide, rawGoalPos)
             local distNow = Vector3.new(targetPos.X - hrp.Position.X, 0, targetPos.Z - hrp.Position.Z).Magnitude
-            local commitDelta = urgentMove and 0.25 or 0.90
-            if not HG.CommittedMoveTarget or (HG.CommittedMoveTarget - targetPos).Magnitude > commitDelta or distNow > 2.2 then
+            local commitDelta = urgentMove and 0.18 or 0.55
+            if not HG.CommittedMoveTarget or (HG.CommittedMoveTarget - targetPos).Magnitude > commitDelta or distNow > 1.6 then
                 HG.CommittedMoveTarget = targetPos
             end
             local goalPt = urgentMove and targetPos or HG.CommittedMoveTarget
@@ -12554,15 +12606,15 @@ do
                 HG.SmoothMoveTarget = goalPt
             else
                 HG.SmoothMoveSeq = S.seq
-                local smoothRate = urgentMove and 24.0 or 11.5
+                local smoothRate = urgentMove and 28.0 or 16.0
                 local alpha = 1 - math.exp(-smoothRate * math.max(dt, 0.008))
                 HG.SmoothMoveTarget = HG.SmoothMoveTarget:Lerp(goalPt, alpha)
             end
             local useTarget = urgentMove and targetPos or HG.SmoothMoveTarget
             local moveVec = Vector3.new(useTarget.X - hrp.Position.X, 0, useTarget.Z - hrp.Position.Z)
             local dist = moveVec.Magnitude
-            local startThresh = urgentMove and 0.55 or 1.45
-            local stopThresh = urgentMove and 0.22 or 0.55
+            local startThresh = urgentMove and 0.35 or 0.85
+            local stopThresh = urgentMove and 0.14 or 0.32
             if HG.AutoMoveSettled then
                 if dist > startThresh then
                     HG.AutoMoveSettled = false
@@ -12571,7 +12623,7 @@ do
                 HG.AutoMoveSettled = true
             end
             HG.DesiredMoveUrgent = (urgentMove == true)
-            if not HG.AutoMoveSettled and dist > 0.08 then
+            if not HG.AutoMoveSettled and dist > 0.06 then
                 local dir = moveVec.Unit
                 HG.DesiredMoveDir = dir
                 hum:Move(dir, false)
@@ -12597,7 +12649,7 @@ do
                 local refDepth = math.max(8, toRef:Dot(mySide.n))
                 local refLat = toRef:Dot(mySide.r)
                 local pureGkIdle = (ConfigState.HGAutoGoalkeeper and not ConfigState.HGAutoPlay)
-                local guardDepth = pureGkIdle and 3.8 or (isRonaldo and math.min(maxDepth, 5.4) or (isAggressive and math.min(maxDepth, 5.0) or math.min(maxDepth, 4.4)))
+                local guardDepth = pureGkIdle and 3.6 or (isRonaldo and math.min(maxDepth, 4.8) or (isAggressive and math.min(maxDepth, 4.5) or math.min(maxDepth, 4.0)))
                 local guardLat = math.clamp(refLat * math.clamp(guardDepth / refDepth, 0.25, 0.85), -maxPostLat, maxPostLat)
                 local homePos = mySide.c + mySide.n * guardDepth + mySide.r * guardLat
                 applyProSmoothMove(homePos, false)
@@ -12620,26 +12672,46 @@ do
         local autoKickActive = (ConfigState.HGAutoPlay or (ConfigState.HGAutoKick and not pureGkMode))
         local autoDiveActive = (ConfigState.HGAutoDive or ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay)
 
-        -- Calculate 48-step exact physics intercept targets (Kick Jump-Apex + Velocity-Matched 3D Capsule Dive Solver + Cooldown-Aware Rebound Combo!)
+        -- Calculate 64-step exact Hyper Goal physics intercept targets (True Left/Right Directional Dive + Exact +1 diveTo offset + Real Gravity Jump-Kick!)
         local impactPos = f.p3 or mySide.c
         local rate = math.max(0.1, S.rate or 1)
         local tauRem = math.max(0, f.total - tau)
         local timeLeft = tauRem / rate
+        local grav = math.max(40, (Config.BODY and Config.BODY.gravity) or (workspace and workspace.Gravity) or 80)
+        local jumpHeightConst = (Config.BODY and Config.BODY.jump) or 8.6
+        local jumpInitVy = math.sqrt(2 * grav * jumpHeightConst)
         local groundRootY = mySide.c.Y + 3.0
-        local maxKickHeightY = groundRootY + 15.8 + bigExtra
-        local maxDiveHeightY = groundRootY + 14.8 + bigExtra
+        local maxJumpApexGain = math.min(11.5, jumpHeightConst + 1.2)
+        local maxKickHeightY = groundRootY + jumpHeightConst + 6.4 + bigExtra
+        local maxDiveHeightY = groundRootY + jumpHeightConst + 5.8 + bigExtra
         local isReboundPop = (f.law == "pop")
         local modeKey = (S.A and S.A.mode) or "solo"
         local diveSpec = (Config.BODY.diveBy and Config.BODY.diveBy[modeKey]) or { speed = 53, fade = 0.4 }
         local diveFade = diveSpec.fade or (Config.BODY.diveFade or 0.4)
         local diveTimeConst = Config.BODY.diveTime or 0.44
         local diveLenConst = Config.BODY.diveLen or 3.8
+        local diveUpConst = Config.BODY.diveUp or 17
+        local diveAirUpConst = Config.BODY.diveAirUp or 9
         local diveMaxSpeed = diveSpec.speed or 53
+        local diveToMaxSpeed = math.max(diveMaxSpeed, 74)
         local diveLinearFactor = diveTimeConst * (1 - diveFade * 0.5)
         local isGiantTouch = (Game.chaos and Game.chaos() == "giant")
         local diveCapsuleR = (Config.BODY.diveR or 2.0) + (Config.BALL.r or 2.05) + bigExtra + (isGiantTouch and 1.6 or 0)
         local diveCdLeft = math.max(0, (Game.cool and Game.cool.dive or 0) - now)
-        local grav = math.max(40, (workspace and workspace.Gravity) or 196.2)
+
+        local camNow = workspace.CurrentCamera
+        local goalRightXZ = Vector3.new(mySide.r.X, 0, mySide.r.Z)
+        goalRightXZ = (goalRightXZ.Magnitude > 0.05) and goalRightXZ.Unit or Vector3.new(1, 0, 0)
+        local camRightXZ = goalRightXZ
+        if camNow then
+            local cFlat = Vector3.new(camNow.CFrame.LookVector.X, 0, camNow.CFrame.LookVector.Z)
+            if cFlat.Magnitude > 0.05 then
+                local cr = cFlat.Unit:Cross(Vector3.new(0, 1, 0))
+                if cr.Magnitude > 0.05 then
+                    camRightXZ = cr.Unit
+                end
+            end
+        end
 
         local bestKickPos = impactPos
         local bestKickTime = timeLeft
@@ -12656,11 +12728,16 @@ do
         local foundAnyDropZone = false
         local goalLineBlockPos = impactPos
         local bestPlaneScore = 1e9
+        local saveLineCrossingPos = impactPos
+        local bestSaveLineCrossScore = 1e9
 
         local diveTarget = impactPos
         local diveToGoalPt = impactPos
+        local diveBestDir = nil
+        local diveBestCamLat = 0
         local diveTau = f.total
         local foundDive = false
+        local sidewaysCrossingSoon = false
         local bestDiveScore = -1e9
         local diveMoveFallback = impactPos
         local diveMoveTau = f.total
@@ -12668,22 +12745,33 @@ do
         local bestMoveFallbackScore = -1e9
         local reboundDiveTarget = impactPos
         local reboundDiveToGoalPt = impactPos
+        local reboundDiveDir = nil
         local reboundDiveTau = f.total
         local foundReboundDive = false
         local bestReboundScore = -1e9
 
         local walkSpeed = (Config.BODY.walk or 22) * (Game.walkScale or 1)
         local reachPad = (isRonaldo or isAggressive) and (Config.BODY.kickPerfectD + 1.0 + bigExtra) or (Config.BODY.kickPerfectD + bigExtra)
-        local postKickMaxDepth = math.min(math.max(7.0, (mySide.depth or 14) - 1.0), 11.2)
+        local postKickMaxDepth = math.min(math.max(6.2, (mySide.depth or 14) - 2.0), 8.2)
         local maxDiveBoxDepth = math.max(14.5, (mySide.depth or 14) + 0.5)
         local minReboundTau = tau + math.max(0, diveCdLeft + 0.02) * rate
-        local maxJumpApexGain = math.min(11.5, (50 * 50) / (2 * grav) + 1.2)
 
-        local function evaluateDiveCapsuleAt(pt, dtSample)
+        local function jumpReachAt(dtAvail)
+            if dtAvail <= 0.02 then return 0 end
+            local tApex = jumpInitVy / grav
+            local tUse = math.min(dtAvail, tApex)
+            return math.max(0, jumpInitVy * tUse - 0.5 * grav * tUse * tUse)
+        end
+
+        local function evaluateDiveCapsuleAt(pt, dtSample, explicitDir)
             local hVec = Vector3.new(pt.X - hrp.Position.X, 0, pt.Z - hrp.Position.Z)
             local hDist = hVec.Magnitude
             local dir
-            if hDist > 0.08 then
+            local travelDistNeeded = hDist
+            if explicitDir and explicitDir.Magnitude > 0.05 then
+                dir = Vector3.new(explicitDir.X, 0, explicitDir.Z).Unit
+                travelDistNeeded = math.max(0, hVec:Dot(dir))
+            elseif hDist > 0.08 then
                 dir = hVec.Unit
             else
                 local nFlat = Vector3.new(mySide.n.X, 0, mySide.n.Z)
@@ -12691,23 +12779,30 @@ do
             end
             local tDive = math.min(math.max(dtSample, 0.02), diveTimeConst)
             local travelCoeff = tDive * (1 - diveFade * (tDive / (2 * diveTimeConst)))
-            local targetRootTravel = math.max(0, hDist - diveLenConst * 0.42)
-            local speed = math.clamp(targetRootTravel / math.max(0.02, travelCoeff), 18, diveMaxSpeed)
-            local rootTravel = speed * travelCoeff + math.max(0, dtSample - diveTimeConst) * walkSpeed * 0.20
-            local estY = hrp.Position.Y
-            if pt.Y > groundRootY + 3.6 + bigExtra then
-                estY = math.clamp(pt.Y - 0.6, groundRootY, groundRootY + maxJumpApexGain)
+            local targetRootTravel = math.max(0, travelDistNeeded - diveLenConst * 0.40)
+            local speed = math.clamp(targetRootTravel / math.max(0.02, travelCoeff), 18, diveToMaxSpeed)
+            local rootTravel = speed * travelCoeff + math.max(0, dtSample - diveTimeConst) * walkSpeed * 0.18
+            local diveUpY = (hum.FloorMaterial == Enum.Material.Air) and math.max(hrp.AssemblyLinearVelocity.Y, diveAirUpConst) or diveUpConst
+            local diveYOffset = math.max(-1.0, diveUpY * tDive - 0.5 * grav * tDive * tDive)
+            local estY = hrp.Position.Y + diveYOffset
+            if pt.Y > groundRootY + 3.6 + bigExtra and hum.FloorMaterial == Enum.Material.Air then
+                estY = math.clamp(pt.Y - 0.4, hrp.Position.Y, groundRootY + maxJumpApexGain + 1.4)
             end
-            local segA = Vector3.new(hrp.Position.X + dir.X * rootTravel, estY, hrp.Position.Z + dir.Z * rootTravel)
+            local segA = Vector3.new(hrp.Position.X + dir.X * (rootTravel - 1.5), estY, hrp.Position.Z + dir.Z * (rootTravel - 1.5))
             local segB = Vector3.new(hrp.Position.X + dir.X * (rootTravel + diveLenConst), estY, hrp.Position.Z + dir.Z * (rootTravel + diveLenConst))
             local segDist = distPointToSegment3D(pt, segA, segB)
-            local reqDiveDist = math.max(2.15, speed * diveLinearFactor)
+            -- pressDive computes speed = clamp((|diveTo - root| - 1) / diveLinearFactor, 18, 75), so add +1.0!
+            local reqDiveDist = math.max(2.15, speed * diveLinearFactor + 1.0)
             local customDiveTo = Vector3.new(hrp.Position.X + dir.X * reqDiveDist, pt.Y, hrp.Position.Z + dir.Z * reqDiveDist)
-            return segDist, hDist, customDiveTo
+            local camLatDot = math.abs(dir:Dot(camRightXZ))
+            return segDist, travelDistNeeded, customDiveTo, dir, camLatDot, speed
         end
 
+        local myDepthNow = math.max(2.4, (hrp.Position - mySide.c):Dot(mySide.n))
+        local anchorSaveDepth = pureGkMode and 3.6 or (isRonaldo and 4.4 or (isAggressive and 4.2 or 3.8))
+
         if isIncoming or isPass or (isReboundPop and canKickNow) then
-            local samples = 48
+            local samples = 64
             local prevPt = Path.at(f, tau)
             for i = 1, samples do
                 local tSample = tau + tauRem * (i / samples)
@@ -12719,17 +12814,24 @@ do
                 local horizD = Vector3.new(pt.X - hrp.Position.X, 0, pt.Z - hrp.Position.Z).Magnitude
                 local depthInBox = (pt - mySide.c):Dot(mySide.n)
 
+                -- Track exact point where ball crosses our defensive save-line depth (keeps left/right positioning razor-sharp!)
+                local saveCrossDiff = math.abs(depthInBox - anchorSaveDepth)
+                if depthInBox >= 0.5 and pt.Y <= maxDiveHeightY + 2.0 and saveCrossDiff < bestSaveLineCrossScore then
+                    bestSaveLineCrossScore = saveCrossDiff
+                    saveLineCrossingPos = pt
+                end
+
                 -- Kick scan: full jump-kick apex coverage + lowest comfortable near-post drop intercept
                 local popKickReady = (not isReboundPop) or (tSample >= 0.22)
-                local nearPostDepthOk = (not isIncoming) or (depthInBox <= postKickMaxDepth) or (dtSample <= 0.34)
+                local nearPostDepthOk = (not isIncoming) or (depthInBox <= postKickMaxDepth) or (dtSample <= 0.30)
                 if popKickReady and pt.Y <= maxKickHeightY and depthInBox >= -0.8 then
-                    if pt.Y <= groundRootY + 11.2 + bigExtra then
-                        if (not foundAnyDropZone) or (pt.Y < anyDropZoneY - 0.6 and dtSample <= 1.1) then
+                    if pt.Y <= groundRootY + 10.6 + bigExtra then
+                        if (not foundAnyDropZone) or (pt.Y < anyDropZoneY - 0.6 and dtSample <= 1.05) then
                             anyDropZonePos = pt
                             anyDropZoneY = pt.Y
                             foundAnyDropZone = true
                         end
-                        if nearPostDepthOk and ((not foundDropZone) or (pt.Y < bestDropZoneY - 0.5 and dtSample <= 0.95)) then
+                        if nearPostDepthOk and ((not foundDropZone) or (pt.Y < bestDropZoneY - 0.5 and dtSample <= 0.90)) then
                             bestDropZonePos = pt
                             bestDropZoneY = pt.Y
                             foundDropZone = true
@@ -12744,7 +12846,7 @@ do
                             anyKickDepth = depthInBox
                             foundAnyKick = true
                         end
-                        if nearPostDepthOk and ((not foundKickIntercept) or (pt.Y < bestKickPos.Y - 1.5 and bestKickTime > 0.35 and dtSample <= bestKickTime + 0.22)) then
+                        if nearPostDepthOk and ((not foundKickIntercept) or (pt.Y < bestKickPos.Y - 1.5 and bestKickTime > 0.32 and dtSample <= bestKickTime + 0.20)) then
                             bestKickPos = pt
                             bestKickTime = dtSample
                             foundKickIntercept = true
@@ -12752,9 +12854,9 @@ do
                     end
                 end
 
-                -- Exact Hyper Goal 3D Dive Capsule Solver (velocity-matched diveTo, zero short/backwards dives)
+                -- Exact Hyper Goal 3D Dive Capsule Solver (Lateral-First Left/Right Dive -> Zero awkward front-dives aimed left!)
                 if isIncoming then
-                    local planeDiff = math.abs(depthInBox - 3.2)
+                    local planeDiff = math.abs(depthInBox - anchorSaveDepth)
                     if depthInBox >= -0.4 and pt.Y <= maxDiveHeightY and planeDiff < bestPlaneScore then
                         bestPlaneScore = planeDiff
                         goalLineBlockPos = pt
@@ -12762,12 +12864,12 @@ do
 
                     local popDiveReady = (not isReboundPop) or (tSample >= 0.23 and (pt.Y <= groundRootY + 10.8 + bigExtra or (vySample <= 0.12 and pt.Y <= groundRootY + 12.8 + bigExtra) or tSample >= f.total * 0.48))
                     if popDiveReady and pt.Y <= maxDiveHeightY and depthInBox <= maxDiveBoxDepth and depthInBox >= -1.0 then
-                        local maxFlatReach = diveMaxSpeed * diveLinearFactor + diveLenConst + diveCapsuleR
+                        local maxFlatReach = diveToMaxSpeed * diveLinearFactor + diveLenConst + diveCapsuleR
                         local canReachWalk = (horizD <= dtSample * walkSpeed + maxFlatReach)
 
-                        -- Smooth move target while waiting for dive window
+                        -- Smooth lateral-first move target while waiting for dive window
                         if canReachWalk then
-                            local fbScore = ((vySample <= 0.05) and 3.2 or 0) - math.abs(pt.Y - (groundRootY + 4.4)) * 0.60 - horizD * 0.16 - dtSample * 2.4
+                            local fbScore = ((vySample <= 0.05) and 3.2 or 0) - math.abs(depthInBox - anchorSaveDepth) * 0.55 - math.abs(pt.Y - (groundRootY + 4.2)) * 0.55 - horizD * 0.15 - dtSample * 2.2
                             if fbScore > bestMoveFallbackScore then
                                 bestMoveFallbackScore = fbScore
                                 diveMoveFallback = pt
@@ -12776,16 +12878,33 @@ do
                             end
                         end
 
-                        -- Cooldown-aware Rebound Combo target (points at verified post-cooldown ball flight!)
+                        local hOffVec = Vector3.new(pt.X - hrp.Position.X, 0, pt.Z - hrp.Position.Z)
+                        local latCameraProj = hOffVec:Dot(camRightXZ)
+                        local latGoalProj = hOffVec:Dot(goalRightXZ)
+                        local latSign = (math.abs(latCameraProj) >= 0.5) and ((latCameraProj >= 0) and 1 or -1) or ((latGoalProj >= 0) and 1 or -1)
+                        local pureLatDir = camRightXZ * latSign
+                        local wantSidewaysDive = (math.abs(latCameraProj) >= 1.20) or (math.abs(latGoalProj) >= 1.35)
+
+                        -- Detect if the ball will cross cleanly across our save depth sideways within ~0.65s (prevents early diagonal Front Dives!)
+                        if wantSidewaysDive and dtSample <= 0.65 and math.abs(depthInBox - myDepthNow) <= diveCapsuleR * 0.90 then
+                            sidewaysCrossingSoon = true
+                        end
+
+                        -- Cooldown-aware Rebound Combo target
                         if tSample >= minReboundTau and canReachWalk then
                             local dtAfterCd = (tSample - minReboundTau) / rate
-                            local segDistRb, hDistRb, customToRb = evaluateDiveCapsuleAt(pt, math.min(dtAfterCd + 0.18, diveTimeConst + 0.06))
+                            local winDt = math.min(dtAfterCd + 0.18, diveTimeConst + 0.06)
+                            local segDistRb, hDistRb, customToRb, dirRb = evaluateDiveCapsuleAt(pt, winDt, wantSidewaysDive and pureLatDir or nil)
+                            if wantSidewaysDive and segDistRb > diveCapsuleR * 0.92 then
+                                segDistRb, hDistRb, customToRb, dirRb = evaluateDiveCapsuleAt(pt, winDt, nil)
+                            end
                             if hDistRb <= maxFlatReach + dtAfterCd * walkSpeed and segDistRb <= diveCapsuleR + 4.5 then
                                 local rScore = ((segDistRb <= diveCapsuleR) and 8.0 or 0) + ((vySample <= 0.08) and 4.0 or 0) - math.abs(pt.Y - (groundRootY + 4.8)) * 0.55 - hDistRb * 0.14 - dtAfterCd * 4.5
                                 if rScore > bestReboundScore then
                                     bestReboundScore = rScore
                                     reboundDiveTarget = pt
                                     reboundDiveToGoalPt = customToRb
+                                    reboundDiveDir = dirRb
                                     reboundDiveTau = tSample
                                     foundReboundDive = true
                                 end
@@ -12794,17 +12913,43 @@ do
 
                         -- Exact 3D dive capsule verification inside real dive flight window [0.02s .. diveTimeConst + 0.06s]
                         if dtSample <= diveTimeConst + 0.06 then
-                            local segDist, hDistNow, customTo = evaluateDiveCapsuleAt(pt, dtSample)
-                            if segDist <= diveCapsuleR * 0.88 then
-                                local fitBonus = (diveCapsuleR - segDist) * 4.2
-                                local centerBonus = -math.abs(dtSample - 0.28) * 3.5
+                            local bestSampleDist, bestSampleTravel, bestSampleTo, bestSampleDir, bestSampleCamLat, bestSampleSpeed = nil, nil, nil, nil, 0, nil
+                            -- Priority 1: Pure Left / Right Dive along camRightXZ (triggers native Left/Right Dive animation when |lat| >= 1.20!)
+                            if wantSidewaysDive then
+                                local sDist, sTrav, sTo, sDir, sCamLat, sSpeed = evaluateDiveCapsuleAt(pt, dtSample, pureLatDir)
+                                if sDist <= diveCapsuleR * 0.88 and sCamLat > 0.65 then
+                                    bestSampleDist, bestSampleTravel, bestSampleTo, bestSampleDir, bestSampleCamLat, bestSampleSpeed = sDist, sTrav, sTo, sDir, sCamLat, sSpeed
+                                elseif hOffVec.Magnitude > 0.1 then
+                                    -- Priority 1b: Subtle angled sideways dive (still strictly > 0.65 on camRightXZ so Left/Right dive animation triggers!)
+                                    local blendDir = (pureLatDir * 0.74 + hOffVec.Unit * 0.26).Unit
+                                    local bDist, bTrav, bTo, bDir, bCamLat, bSpeed = evaluateDiveCapsuleAt(pt, dtSample, blendDir)
+                                    if bDist <= diveCapsuleR * 0.88 and bCamLat > 0.65 then
+                                        bestSampleDist, bestSampleTravel, bestSampleTo, bestSampleDir, bestSampleCamLat, bestSampleSpeed = bDist, bTrav, bTo, bDir, bCamLat, bSpeed
+                                    end
+                                end
+                            end
+                            -- Priority 2: Direct forward/angled capsule dive (used for straight-on shots or extreme diagonal reach)
+                            if not bestSampleDir then
+                                local dDist, dTrav, dTo, dDir, dCamLat, dSpeed = evaluateDiveCapsuleAt(pt, dtSample, nil)
+                                if dDist <= diveCapsuleR * 0.88 then
+                                    bestSampleDist, bestSampleTravel, bestSampleTo, bestSampleDir, bestSampleCamLat, bestSampleSpeed = dDist, dTrav, dTo, dDir, dCamLat, dSpeed
+                                end
+                            end
+
+                            if bestSampleDir then
+                                local fitBonus = (diveCapsuleR - bestSampleDist) * 4.2
+                                local sideStyleBonus = (wantSidewaysDive and bestSampleCamLat > 0.65) and 8.0 or 0
+                                local speedComfort = (bestSampleSpeed and bestSampleSpeed <= diveMaxSpeed) and 1.5 or 0
+                                local centerBonus = -math.abs(dtSample - 0.28) * 3.2
                                 local descendBonus = (vySample <= 0.08) and 2.5 or 0
-                                local heightBonus = -math.abs(pt.Y - (groundRootY + 4.6)) * 0.55
-                                local dScore = fitBonus + centerBonus + descendBonus + heightBonus - hDistNow * 0.06
+                                local heightBonus = -math.abs(pt.Y - (groundRootY + 4.4)) * 0.55
+                                local dScore = fitBonus + sideStyleBonus + speedComfort + centerBonus + descendBonus + heightBonus - bestSampleTravel * 0.06
                                 if dScore > bestDiveScore then
                                     bestDiveScore = dScore
                                     diveTarget = pt
-                                    diveToGoalPt = customTo
+                                    diveToGoalPt = bestSampleTo
+                                    diveBestDir = bestSampleDir
+                                    diveBestCamLat = bestSampleCamLat
                                     diveTau = tSample
                                     foundDive = true
                                 end
@@ -12832,6 +12977,8 @@ do
         if not foundDive and foundDiveMoveFallback then
             diveTarget = diveMoveFallback
             diveToGoalPt = diveMoveFallback
+            diveBestDir = nil
+            diveBestCamLat = 0
             diveTau = diveMoveTau
         end
 
@@ -12842,12 +12989,15 @@ do
 
         if isIncoming and foundDive then
             HG.LastDiveSafeTarget = diveToGoalPt
+            HG.LastDiveSafeDir = diveBestDir
             HG.LastDiveTargetSeq = S.seq
         elseif isIncoming and foundDiveMoveFallback then
             HG.LastDiveSafeTarget = diveTarget
+            HG.LastDiveSafeDir = nil
             HG.LastDiveTargetSeq = S.seq
         else
             HG.LastDiveSafeTarget = nil
+            HG.LastDiveSafeDir = nil
             HG.LastDiveTargetSeq = nil
         end
 
@@ -12865,7 +13015,7 @@ do
             end
         end
 
-        -- Auto Rebound Combo Gate (chains max S.max dive rebounds using verified capsule reach before unleashing Auto Kick!)
+        -- Auto Rebound Combo Gate (chains max S.max dive rebounds unless an opponent is rushing close)
         local wantReboundDive = false
         if ConfigState.HGAutoReboundCombo and autoKickActive and autoDiveActive and isIncoming and not f.still and not glovesArmed then
             local usedTouches = tonumber(S.used) or 0
@@ -12873,8 +13023,24 @@ do
             local hasTouchRemaining = (maxTouches > 0) and (usedTouches < maxTouches)
             local divingActive = (Game.diving and Game.diving()) ~= nil
             local curBallFlatDist = Vector3.new((currentBallPos() or Path.at(f, tau)).X - hrp.Position.X, 0, (currentBallPos() or Path.at(f, tau)).Z - hrp.Position.Z).Magnitude
+            local enemyRushing = false
+            local rbRef = foundReboundDive and reboundDiveTarget or diveTarget
+            if rbRef and S.info and S.info.sides then
+                for sIdx, sTbl in pairs(S.info.sides) do
+                    if sIdx ~= S.mySide and sTbl.who then
+                        for _, entry in ipairs(sTbl.who) do
+                            local ep = getFigurePos(entry[1])
+                            if ep and (ep - rbRef).Magnitude <= 10.5 then
+                                enemyRushing = true
+                                break
+                            end
+                        end
+                    end
+                    if enemyRushing then break end
+                end
+            end
             local emergencyKickSave = (timeLeft <= 0.22 and curBallFlatDist <= (Config.BODY.kickReach or 8.4) + bigExtra and not foundDive and diveCdLeft > 0.05)
-            if hasTouchRemaining and not emergencyKickSave and (foundDive or (foundReboundDive and timeLeft > 0.28 and diveCdLeft <= math.max(0.01, timeLeft - 0.22))) then
+            if hasTouchRemaining and not enemyRushing and not emergencyKickSave and (foundDive or (foundReboundDive and timeLeft > 0.28 and diveCdLeft <= math.max(0.01, timeLeft - 0.22))) then
                 local diveReadyInTime = divingActive or (diveCdLeft <= 0.01) or (diveCdLeft <= math.max(0.01, timeLeft - (0.20 + pingSec * 0.35)))
                 if diveReadyInTime then
                     wantReboundDive = true
@@ -12882,12 +13048,13 @@ do
             end
         end
 
-        -- 1. Auto Kick / Always Perfect Timing (32-step gravity-exact air scan + proactive High-Ball Jump Kick!)
+        -- 1. Auto Kick / Perfect Shot Chance Timing (48-step real-gravity air scan + proactive High-Ball Jump Kick!)
         if autoKickActive and not wantReboundDive and canKickNow and (isIncoming or isPass or (isReboundPop and tau >= 0.22)) and now >= (Game.cool and Game.cool.kick or 0) and not Game.swinging() then
             local pingLeadSec = (ConfigState.HGKickPingComp or ConfigState.HGAutoPlay) and math.min(pingSec * 0.35, 0.045) or 0
             local curTau = math.clamp(tau, 0, f.total)
-            local scanEndTau = math.min(f.total, curTau + (0.125 + pingLeadSec) * rate)
-            local curAirVy = (hum.FloorMaterial == Enum.Material.Air) and hrp.AssemblyLinearVelocity.Y or 0
+            local scanEndTau = math.min(f.total, curTau + (0.13 + pingLeadSec) * rate)
+            local isAirNow = (hum.FloorMaterial == Enum.Material.Air)
+            local curAirVy = isAirNow and hrp.AssemblyLinearVelocity.Y or 0
             local playerCenter = hrp.Position + Vector3.new(0, 0.4, 0)
             local curBallPt = Path.at(f, curTau)
             local curDist = (curBallPt - playerCenter).Magnitude
@@ -12897,9 +13064,9 @@ do
             local perfectThresh = (Config.BODY.kickPerfectD or 6.5) + bigExtra
             local reachThresh = (Config.BODY.kickReach or 8.4) + bigExtra
 
-            -- Dedicated 0.58s High-Ball Jump-Kick Lookahead (jumps BEFORE high balls pass overhead!)
+            -- Dedicated 0.56s High-Ball Jump-Kick Lookahead using true Hyper Goal jump gravity (80)
             local highJumpLookahead = false
-            local jumpWindowTau = math.min(f.total, curTau + 0.58 * rate)
+            local jumpWindowTau = math.min(f.total, curTau + 0.56 * rate)
             local jumpSpan = math.max(0, jumpWindowTau - curTau)
             if jumpSpan > 0.001 then
                 for jStep = 1, 14 do
@@ -12915,9 +13082,9 @@ do
             end
             local horizToBest = Vector3.new(bestKickPos.X - hrp.Position.X, 0, bestKickPos.Z - hrp.Position.Z).Magnitude
             local highBallComing = highJumpLookahead
-                or (bestKickPos.Y > hrp.Position.Y + 3.0 and bestKickTime <= 0.58 and horizToBest <= bestKickTime * walkSpeed + 11.0)
-                or (curBallPt.Y > hrp.Position.Y + 3.0 and curDist <= 15.0)
-            if highBallComing and hum.FloorMaterial ~= Enum.Material.Air then
+                or (bestKickPos.Y > hrp.Position.Y + 3.0 and bestKickTime <= 0.56 and horizToBest <= bestKickTime * walkSpeed + 10.5)
+                or (curBallPt.Y > hrp.Position.Y + 3.0 and curDist <= 14.5)
+            if highBallComing and not isAirNow then
                 hum.Jump = true
             end
 
@@ -12926,13 +13093,18 @@ do
             local minPos = curBallPt
             local enterIdealTau = (curDist <= idealThresh) and curTau or nil
 
-            local STEPS = 32
+            local STEPS = 48
             local scanSpan = math.max(0, scanEndTau - curTau)
             for s = 1, STEPS do
                 local tS = curTau + scanSpan * (s / STEPS)
                 local pt = Path.at(f, tS)
                 local dtS = (tS - curTau) / rate
-                local estYOff = (hum.FloorMaterial == Enum.Material.Air) and math.clamp(curAirVy * dtS - 0.5 * grav * dtS * dtS, -12, 12) or 0
+                local estYOff = 0
+                if isAirNow then
+                    estYOff = math.clamp(curAirVy * dtS - 0.5 * grav * dtS * dtS, -12, 12)
+                elseif highBallComing then
+                    estYOff = math.clamp(jumpInitVy * dtS - 0.5 * grav * dtS * dtS, 0, 12)
+                end
                 local estCenter = playerCenter + Vector3.new(0, estYOff, 0)
                 local dist = (pt - estCenter).Magnitude
                 if not enterIdealTau and dist <= idealThresh then
@@ -12946,11 +13118,16 @@ do
             end
             if scanSpan > 0.001 then
                 local stepW = scanSpan / STEPS
-                for r = -2, 2 do
-                    local tR = math.clamp(minTau + r * (stepW * 0.35), curTau, scanEndTau)
+                for r = -3, 3 do
+                    local tR = math.clamp(minTau + r * (stepW * 0.30), curTau, scanEndTau)
                     local pt = Path.at(f, tR)
                     local dtR = (tR - curTau) / rate
-                    local estYOff = (hum.FloorMaterial == Enum.Material.Air) and math.clamp(curAirVy * dtR - 0.5 * grav * dtR * dtR, -12, 12) or 0
+                    local estYOff = 0
+                    if isAirNow then
+                        estYOff = math.clamp(curAirVy * dtR - 0.5 * grav * dtR * dtR, -12, 12)
+                    elseif highBallComing then
+                        estYOff = math.clamp(jumpInitVy * dtR - 0.5 * grav * dtR * dtR, 0, 12)
+                    end
                     local estCenter = playerCenter + Vector3.new(0, estYOff, 0)
                     local dist = (pt - estCenter).Magnitude
                     if dist < minDist then
@@ -12963,19 +13140,20 @@ do
 
             if HG.ShotTimingSeq ~= S.seq then
                 HG.ShotTimingSeq = S.seq
-                HG.ShotTimingJitter = 0.016 + math.random() * 0.068
+                HG.ShotTimingJitter = 0.018 + math.random() * 0.044
             end
-            local acLead = HG.ShotTimingJitter or 0.050
+            local acLead = HG.ShotTimingJitter or 0.040
 
-            local wantPerfect = ConfigState.HGAlwaysPerfect or ConfigState.HGAutoPlay
+            local perfRoll = resolvePerfectOutcome(S, false)
+            local wantPerfect = (perfRoll == true)
             local timeToMin = math.max(0, (minTau - curTau) / rate)
             local timeToIdeal = enterIdealTau and math.max(0, (enterIdealTau - curTau) / rate) or 99
             local approachSpeed = (curDist - nextDist) / 0.016
             local gettingCloser = (approachSpeed > 2.0)
 
-            -- If the ball is high (> +3.4 above hrp) and we are still grounded with time to jump, wait briefly to rise instead of swinging underneath!
-            local waitRiseForHighJumpKick = (minPos.Y > hrp.Position.Y + 3.4) and (hum.FloorMaterial ~= Enum.Material.Air) and (timeLeft > 0.12) and (curDist > idealThresh)
-            if waitRiseForHighJumpKick and hum.FloorMaterial ~= Enum.Material.Air then
+            -- If the ball is high (> +3.2 above hrp) and we are still grounded with time to rise, jump instead of swinging underneath!
+            local waitRiseForHighJumpKick = (minPos.Y > hrp.Position.Y + 3.2) and (not isAirNow) and (timeLeft > 0.11) and (timeToMin > 0.035) and (curDist > idealThresh)
+            if waitRiseForHighJumpKick and not isAirNow then
                 hum.Jump = true
             end
 
@@ -12985,7 +13163,7 @@ do
                     shouldKick = true
                 elseif timeToIdeal <= (acLead + pingLeadSec) and minDist <= perfectThresh then
                     shouldKick = true
-                elseif minDist <= perfectThresh and timeToMin <= (math.max(0.03, acLead) + pingLeadSec) and (not wantPerfect or timeToMin <= (acLead + pingLeadSec) or curDist <= perfectThresh + 0.35) then
+                elseif minDist <= perfectThresh and timeToMin <= (math.max(0.028, acLead) + pingLeadSec) and (not wantPerfect or timeToMin <= (acLead + pingLeadSec) or curDist <= perfectThresh + 0.25) then
                     shouldKick = true
                 elseif not gettingCloser and curDist <= reachThresh and (not wantPerfect or curDist <= perfectThresh + 0.55 or timeLeft <= 0.085) then
                     shouldKick = true
@@ -13033,11 +13211,12 @@ do
             end
         end
 
-        -- 3. Auto Dive (Only fires on verified 3D Capsule Solver hits — ZERO missed/short/backwards dives!)
+        -- 3. Auto Dive (True Left/Right Directional Dive + Exact Jump/Capsule Solver)
         local useDiveTarget = foundDive and diveTarget or ((wantReboundDive and foundReboundDive) and reboundDiveTarget or nil)
         local useDiveToGoalPt = foundDive and diveToGoalPt or ((wantReboundDive and foundReboundDive) and reboundDiveToGoalPt or nil)
+        local useDiveDir = foundDive and diveBestDir or ((wantReboundDive and foundReboundDive) and reboundDiveDir or nil)
         local useDiveTau = foundDive and diveTau or ((wantReboundDive and foundReboundDive) and reboundDiveTau or f.total)
-        if autoDiveActive and isIncoming and not gkYieldToMate and foundDive and useDiveTarget and diveCdLeft <= 0.001 and not Game.diving() then
+        if autoDiveActive and isIncoming and not gkYieldToMate and (foundDive or (wantReboundDive and foundReboundDive)) and useDiveTarget and diveCdLeft <= 0.001 and not Game.diving() then
             local reactDelay = (ConfigState.HGAutoPlay or pureGkMode or wantReboundDive) and 0.005 or (tonumber(ConfigState.HGDiveReaction) or 0.04)
             local seenAt = HG.ShotSeenAt[S.seq] or now
             if now - seenAt >= reactDelay and (not isReboundPop or tau >= 0.22) then
@@ -13049,36 +13228,40 @@ do
                 local kickReachD = (Config.BODY.kickReach or 8.4) + bigExtra
                 local kickPerfD = (Config.BODY.kickPerfectD or 6.5) + bigExtra
                 local liveBallFlatD = Vector3.new((currentBallPos() or Path.at(f, tau)).X - hrp.Position.X, 0, (currentBallPos() or Path.at(f, tau)).Z - hrp.Position.Z).Magnitude
-                local willWalkKick = (horizDist <= kickPerfD + 0.6) or ((ConfigState.HGAutoPlay or ConfigState.HGAutoKick) and horizDist <= kickPerfD + diveTimeLeft * walkSpeed * 0.48)
-                local canWalkToKick = (not wantReboundDive) and (not pureGkMode) and autoKickActive and not kickOnCooldown and willWalkKick and (useDiveTarget.Y <= groundRootY + 13.2 + bigExtra)
-                local emergencyLateDive = (diveTimeLeft <= 0.16) and (liveBallFlatD > kickPerfD + 0.8)
+                local willWalkKick = (horizDist <= kickPerfD + 0.4) or ((ConfigState.HGAutoPlay or ConfigState.HGAutoKick) and horizDist <= kickPerfD + diveTimeLeft * walkSpeed * 0.35)
+                local maxWalkKickY = groundRootY + jumpReachAt(diveTimeLeft) + 3.6 + bigExtra
+                local canWalkToKick = (not wantReboundDive) and (not pureGkMode) and autoKickActive and not kickOnCooldown and willWalkKick and (useDiveTarget.Y <= maxWalkKickY)
+                local emergencyLateDive = (diveTimeLeft <= 0.16) and (liveBallFlatD > kickPerfD + 0.6)
                 local outOfKickReach = horizDist > kickReachD
-                local highForGroundKick = (useDiveTarget.Y > groundRootY + 13.6 + bigExtra)
+                local highForGroundKick = (useDiveTarget.Y > maxWalkKickY)
                 local needDive = wantReboundDive or pureGkMode or emergencyLateDive or ((not canWalkToKick) and (outOfKickReach or kickOnCooldown or not autoKickActive or highForGroundKick))
 
-                -- For pure Auto GK in Duos/Trios, bias dive slightly toward open teammate side while staying inside capsule
+                -- If the ball is passing sideways soon and we'd currently only get a diagonal front dive (>0.22s away), wait briefly for the true Left/Right dive!
+                local holdForCleanSideDive = foundDive and sidewaysCrossingSoon and (diveBestCamLat <= 0.65) and (diveTimeLeft > 0.22) and (timeLeft > 0.24)
+
+                -- For pure Auto GK in Duos/Trios, bias dive slightly toward open teammate side while preserving sideways Left/Right direction
                 local adjustedDiveTo = useDiveToGoalPt
-                if pureGkMode and #mates > 0 and horizDist <= 28 then
+                if pureGkMode and #mates > 0 and horizDist <= 28 and not useDiveDir then
                     local mate = mates[1]
                     local sideSign = (mate.lat >= (useDiveTarget - mySide.c):Dot(mySide.r)) and 1 or -1
                     adjustedDiveTo = useDiveToGoalPt + mySide.r * (sideSign * 1.15)
                 end
 
-                if needDive and useDiveTarget.Y <= maxDiveHeightY + 0.5 then
+                if needDive and not holdForCleanSideDive and useDiveTarget.Y <= maxDiveHeightY + 0.8 then
                     local isHighShot = (useDiveTarget.Y > groundRootY + 3.8 + bigExtra) or ((useDiveTarget.Y - hrp.Position.Y) > 3.2 + bigExtra * 0.5)
                     local readyForHighDive = true
 
-                    if isHighShot and diveTimeLeft <= 0.48 and diveTimeLeft > 0.03 then
+                    if isHighShot and diveTimeLeft <= 0.46 and diveTimeLeft > 0.03 then
                         if hum.FloorMaterial ~= Enum.Material.Air then
                             hum.Jump = true
                         end
-                        if horizDist > 2.0 then
-                            local preDir = horizVec.Unit
-                            HG.DesiredMoveDir = preDir
+                        if horizDist > 2.5 then
+                            local strafeDir = useDiveDir or horizVec.Unit
+                            HG.DesiredMoveDir = strafeDir
                             HG.DesiredMoveUrgent = true
-                            hum:Move(preDir, false)
+                            hum:Move(strafeDir, false)
                         end
-                        readyForHighDive = (hum.FloorMaterial == Enum.Material.Air and (hrp.Position.Y >= useDiveTarget.Y - 4.2 - bigExtra or (hrp.AssemblyLinearVelocity.Y <= 12 and hrp.AssemblyLinearVelocity.Y >= -16))) or (diveTimeLeft <= 0.25)
+                        readyForHighDive = (hum.FloorMaterial == Enum.Material.Air and (hrp.Position.Y >= useDiveTarget.Y - 4.2 - bigExtra or (hrp.AssemblyLinearVelocity.Y <= 12 and hrp.AssemblyLinearVelocity.Y >= -16))) or (diveTimeLeft <= 0.24)
                     end
 
                     -- Tight anti-overshoot window matching exact capsule arrival
@@ -13088,7 +13271,7 @@ do
                         if isHighShot and hum.FloorMaterial ~= Enum.Material.Air then
                             hum.Jump = true
                         end
-                        local safeDiveTo, safeDir = buildSafeDiveTarget(adjustedDiveTo, hrp.Position, mySide, currentBallPos(), hrp.CFrame.LookVector, HG.LastDiveTangent)
+                        local safeDiveTo, safeDir = buildSafeDiveTarget(adjustedDiveTo, hrp.Position, mySide, currentBallPos(), hrp.CFrame.LookVector, HG.LastDiveTangent, useDiveDir)
                         HG.LastDiveFireAt = now
                         HG.ForcedDiveDir = safeDir
                         HG.ForceDiveMoveTill = now + 0.52
@@ -13101,7 +13284,7 @@ do
                             local curVel = hrp.AssemblyLinearVelocity
                             local dy = useDiveTarget.Y - hrp.Position.Y
                             local tFly = math.clamp(diveTimeLeft, 0.12, 0.38)
-                            local needVy = math.clamp((dy + 0.5 * (grav * 0.45) * tFly * tFly) / tFly, 20, 44)
+                            local needVy = math.clamp((dy + 0.5 * grav * tFly * tFly) / tFly, 18, 42)
                             if curVel.Y < needVy then
                                 hrp.AssemblyLinearVelocity = Vector3.new(curVel.X, needVy, curVel.Z)
                             end
@@ -13112,23 +13295,32 @@ do
             end
         end
 
-        -- 4. Positioning Engine (Goal-Post-Tight Auto Kick Auto-Positioning + Pro Shooter-Tracking Auto Play / Goalkeeper + Auto Rebound Combo)
+        -- 4. Disciplined Positioning Engine (Hold Goal Save Line when ball is far; crisp Left/Right strafe only; step forward only on genuinely short arrivals!)
         local liveBallNow = currentBallPos() or Path.at(f, tau)
         local liveBallOff = Vector3.new(liveBallNow.X - mySide.c.X, 0, liveBallNow.Z - mySide.c.Z)
         local liveBallDepth = liveBallOff:Dot(mySide.n)
-        local ballDistFromPost = liveBallOff.Magnitude
-        local kickCheckPos = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or goalLineBlockPos)
+        local ballInLateralWindow = isIncoming and (timeLeft <= 1.15 or liveBallDepth <= 22.0)
+        local kickCheckPos = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or saveLineCrossingPos)
         local kickSpotDepth = (kickCheckPos - mySide.c):Dot(mySide.n)
-        local kickNearPost = isIncoming and (kickSpotDepth <= 11.5) and (liveBallDepth <= 24.0 or ballDistFromPost <= 25.0 or timeLeft <= 0.82)
+        local kickNearPost = ballInLateralWindow and (kickSpotDepth <= 11.5)
 
-        local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or (ConfigState.HGAutoKick and not pureGkMode and kickNearPost))
+        local shouldAutoMove = (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay or wantReboundDive or (not pureGkMode and isIncoming and ballInLateralWindow and (ConfigState.HGAutoDive or (ConfigState.HGAutoKick and kickNearPost))) or (ConfigState.HGAutoKick and not pureGkMode and isPass and bestKickTime <= 0.85))
         if shouldAutoMove and not Game.diving() then
             local maxDepth = math.max(5.5, (mySide.depth or 14) - 0.6)
             local maxLat = math.max(1.0, (mySide.half0 or 10) * 0.82)
-            local maxPostLat = math.max(1.0, math.min(maxLat, (mySide.w or 18) * 0.43))
+            local maxPostLat = math.max(1.0, math.min(maxLat, (mySide.w or 18) * 0.44))
+            local function clampSaveLinePos(pos, fixedDepth, maxL)
+                local off = Vector3.new(pos.X - mySide.c.X, 0, pos.Z - mySide.c.Z)
+                local l = math.clamp(off:Dot(mySide.r), -maxL, maxL)
+                return Vector3.new(
+                    mySide.c.X + mySide.n.X * fixedDepth + mySide.r.X * l,
+                    pos.Y,
+                    mySide.c.Z + mySide.n.Z * fixedDepth + mySide.r.Z * l
+                )
+            end
             local function clampNearPostPos(pos, maxD, maxL)
                 local off = Vector3.new(pos.X - mySide.c.X, 0, pos.Z - mySide.c.Z)
-                local d = math.clamp(off:Dot(mySide.n), 1.4, maxD)
+                local d = math.clamp(off:Dot(mySide.n), 1.6, maxD)
                 local l = math.clamp(off:Dot(mySide.r), -maxL, maxL)
                 return Vector3.new(
                     mySide.c.X + mySide.n.X * d + mySide.r.X * l,
@@ -13141,50 +13333,67 @@ do
 
             if (isIncoming or isPass) and (not pureGkMode or isIncoming) then
                 if wantReboundDive then
-                    -- Position cleanly in front of post-cooldown reboundDiveTarget so forward dive sweeps cleanly through the ball
                     local rbTgt = foundReboundDive and reboundDiveTarget or diveTarget
                     local entryFlat = Vector3.new(rbTgt.X - mySide.c.X, 0, rbTgt.Z - mySide.c.Z)
-                    local standOffset = (entryFlat.Magnitude > 3.5) and (-mySide.n * 2.2) or Vector3.zero
-                    desiredPos = clampNearPostPos(rbTgt + standOffset, math.min(maxDepth, 8.6), maxPostLat)
+                    local standOffset = (entryFlat.Magnitude > 3.5) and (-mySide.n * 2.0) or Vector3.zero
+                    desiredPos = clampNearPostPos(rbTgt + standOffset, math.min(maxDepth, 6.8), maxPostLat)
                     urgentMove = true
                 elseif pureGkMode then
-                    -- Auto Goalkeeper: stay compact in save pocket, biased lightly toward open teammate corridor
-                    local rawTarget = (foundDive or foundDiveMoveFallback) and diveTarget or goalLineBlockPos
+                    -- Auto Goalkeeper: hold save line (strafe Left/Right only) while ball is far; step into exact save pocket on close arrival
+                    local rawTarget = (foundDive or foundDiveMoveFallback) and diveTarget or saveLineCrossingPos
                     if #mates > 0 then
                         local mate = mates[1]
                         local mateLat = math.clamp(mate.lat, -maxPostLat, maxPostLat)
                         local tgtLat = (rawTarget - mySide.c):Dot(mySide.r)
                         rawTarget = rawTarget + mySide.r * math.clamp((mateLat - tgtLat) * 0.14, -1.8, 1.8)
                     end
-                    desiredPos = clampNearPostPos(rawTarget, math.min(maxDepth, 7.6), maxPostLat)
-                    urgentMove = (timeLeft <= 1.15)
-                elseif isIncoming then
-                    -- Incoming shot positioning: prefer kickable low/apex pocket; switch to dive pocket if kick on CD or too high/fast
-                    local kickOnCdNow = now < (Game.cool and Game.cool.kick or 0)
-                    local rawTarget
-                    if (kickOnCdNow or not foundKickIntercept or (S.speed or 0) >= 85) and (foundDive or foundDiveMoveFallback) then
-                        rawTarget = diveTarget
+                    if timeLeft > 0.45 and liveBallDepth > 13.0 then
+                        desiredPos = clampSaveLinePos(saveLineCrossingPos, anchorSaveDepth, maxPostLat)
+                        urgentMove = false
                     else
-                        rawTarget = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or goalLineBlockPos)
+                        desiredPos = clampNearPostPos(rawTarget, math.min(maxDepth, 5.4), maxPostLat)
+                        urgentMove = (timeLeft <= 0.90)
                     end
-                    desiredPos = clampNearPostPos(rawTarget, math.min(maxDepth, 8.8), maxPostLat)
-                    urgentMove = (bestKickTime <= 1.15 or timeLeft <= 1.15)
+                elseif isIncoming then
+                    -- Incoming shot: NEVER charge forward when ball is far! Strafe Left/Right along defensive line until arrival
+                    local kickOnCdNow = now < (Game.cool and Game.cool.kick or 0)
+                    if timeLeft > 0.44 or liveBallDepth > 13.0 then
+                        local trackPt = saveLineCrossingPos
+                        if not ConfigState.HGAutoGoalkeeper and not ConfigState.HGAutoPlay then
+                            -- Standalone Auto Kick/Dive: preserve current goal-line depth and walk strictly Left/Right!
+                            local holdD = math.clamp(myDepthNow, 2.6, 6.2)
+                            desiredPos = clampSaveLinePos(trackPt, holdD, maxPostLat)
+                        else
+                            desiredPos = clampSaveLinePos(trackPt, anchorSaveDepth, maxPostLat)
+                        end
+                        urgentMove = (timeLeft <= 0.78)
+                    else
+                        local rawTarget
+                        if (kickOnCdNow or not foundKickIntercept or (S.speed or 0) >= 85) and (foundDive or foundDiveMoveFallback) then
+                            rawTarget = diveTarget
+                        else
+                            rawTarget = foundKickIntercept and bestKickPos or (foundDropZone and bestDropZonePos or saveLineCrossingPos)
+                        end
+                        local stepCap = ((S.speed or 0) < 75 and foundDropZone) and math.min(maxDepth, 6.8) or math.min(maxDepth, 5.6)
+                        desiredPos = clampNearPostPos(rawTarget, stepCap, maxPostLat)
+                        urgentMove = (bestKickTime <= 0.95 or timeLeft <= 0.95)
+                    end
                 else
-                    -- Auto Play pass intercept: step smoothly if pass is near our post
+                    -- Auto Play pass intercept: step smoothly only if pass drops near our post
                     local passDepth = (bestKickPos - mySide.c):Dot(mySide.n)
-                    if passDepth <= 10.5 then
-                        desiredPos = clampNearPostPos(bestKickPos, math.min(maxDepth, 8.4), maxPostLat)
-                        urgentMove = (bestKickTime <= 1.00)
+                    if passDepth <= 9.2 and (bestKickTime <= 0.85 or liveBallDepth <= 14.0) then
+                        desiredPos = clampNearPostPos(bestKickPos, math.min(maxDepth, 7.2), maxPostLat)
+                        urgentMove = (bestKickTime <= 0.85)
                     end
                 end
 
-                if desiredPos and isIncoming and desiredPos.Y > hrp.Position.Y + 3.0 and (desiredPos - hrp.Position).Magnitude < 16 and bestKickTime <= 0.58 and hum.FloorMaterial ~= Enum.Material.Air then
+                if desiredPos and isIncoming and desiredPos.Y > hrp.Position.Y + 3.0 and (desiredPos - hrp.Position).Magnitude < 14 and bestKickTime <= 0.56 and hum.FloorMaterial ~= Enum.Material.Air then
                     hum.Jump = true
                 end
             end
 
             if not desiredPos and (ConfigState.HGAutoGoalkeeper or ConfigState.HGAutoPlay) then
-                -- Outgoing ball / opponent windup: track opponent shooter + facing look bias smoothly across goal posts
+                -- Outgoing ball / opponent windup: track opponent shooter + facing look bias smoothly Left/Right across goal posts
                 local shooterUid = (S.holder and S.holder ~= LocalPlayer.UserId and S.holder)
                     or (S.serve and S.serve ~= LocalPlayer.UserId and S.serve)
                     or nil
@@ -13196,13 +13405,13 @@ do
 
                 local keeperDepth
                 if pureGkMode then
-                    keeperDepth = math.clamp(3.2 + ballDepth * 0.042, 3.4, math.min(maxDepth, 5.0))
+                    keeperDepth = math.clamp(3.2 + ballDepth * 0.032, 3.2, math.min(maxDepth, 4.4))
                 elseif isRonaldo then
-                    keeperDepth = math.clamp(4.0 + ballDepth * 0.048, 4.0, math.min(maxDepth, 6.2))
+                    keeperDepth = math.clamp(3.6 + ballDepth * 0.036, 3.6, math.min(maxDepth, 5.0))
                 elseif isAggressive then
-                    keeperDepth = math.clamp(3.8 + ballDepth * 0.042, 3.8, math.min(maxDepth, 5.6))
+                    keeperDepth = math.clamp(3.5 + ballDepth * 0.034, 3.5, math.min(maxDepth, 4.8))
                 else
-                    keeperDepth = math.clamp(3.5 + ballDepth * 0.040, 3.5, math.min(maxDepth, 5.2))
+                    keeperDepth = math.clamp(3.3 + ballDepth * 0.030, 3.3, math.min(maxDepth, 4.6))
                 end
 
                 local targetLat = math.clamp(ballLat * math.clamp(keeperDepth / ballDepth, 0.24, 0.86), -maxPostLat, maxPostLat)
@@ -13627,6 +13836,9 @@ do
     end)
     createToggle(kickSec, "Always Perfect Kick", false, function(val)
         ConfigState.HGAlwaysPerfect = val
+    end)
+    createSlider(kickSec, "Perfect Shot Chance", 1, 100, 100, 1, "%", function(val)
+        ConfigState.HGPerfectChance = val
     end)
     createToggle(kickSec, "Auto Serve", false, function(val)
         ConfigState.HGAutoServe = val
