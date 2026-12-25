@@ -6376,9 +6376,15 @@ local SVB_Ctx = {
         Moves = nil,
         BallSim = nil,
         Signature = nil,
+        Net = nil,
+        Controls = nil,
+        BallView = nil,
+        CameraCtl = nil,
         scannedAt = 0,
     },
     cachedRemotes = {
+        Play = nil,
+        PlayFast = nil,
         Act = nil,
         ActFast = nil,
         BallSync = nil,
@@ -6425,6 +6431,7 @@ local SVB_Ctx = {
         DiveSaveRecover = nil,
         DiveCooldown = nil,
         DiveAssistRange = nil,
+        MineReach = 0,
         WalkSpeed = 26.785714285714285,
     },
     origPlayerCaps = {
@@ -6469,6 +6476,8 @@ local SVB_Ctx = {
     svbConns = {},
     envRoot = (type(getgenv) == "function" and getgenv()) or _G,
     isInternalActFire = false,
+    ridCounter = 0,
+    silentAimCache = {},
     suppressPromptsUntil = 0,
     manualYieldUntil = 0,
     desiredMoveTarget = nil,
@@ -6693,15 +6702,21 @@ end
             end
         else
             local flatOrigDist = Vector2.new(myHRP.Position.X, myHRP.Position.Z).Magnitude
-            if flatOrigDist <= 75 then
+            if flatOrigDist <= 85 then
                 COURT.OriginX = 0
                 COURT.OriginZ = 0
                 COURT.AxisMode = "X"
             end
-            if COURT.GroundedFloorY and (flatOrigDist > 80 or math.abs(COURT.GroundedFloorY - COURT.FloorY) > 2.2) then
+            if COURT.GroundedFloorY and (flatOrigDist > 90 or math.abs(COURT.GroundedFloorY - COURT.FloorY) > 2.2) then
                 COURT.FloorY = COURT.GroundedFloorY
                 COURT.NetTopY = COURT.FloorY + 8.5
             end
+        end
+        -- Match arena is always centered at (0, FloorY, 0); prevent decorative props from shifting origin off-center
+        if math.abs(myHRP.Position.X) <= 72 and math.abs(myHRP.Position.Z) <= 50 and (math.abs(COURT.OriginX) > 6 or math.abs(COURT.OriginZ) > 6) then
+            COURT.OriginX = 0
+            COURT.OriginZ = 0
+            COURT.AxisMode = "X"
         end
     end
 
@@ -6713,13 +6728,32 @@ end
             elseif type(cfg.Ball) == "table" and type(cfg.Ball.Gravity) == "number" and cfg.Ball.Gravity > 5 then
                 COURT.Gravity = cfg.Ball.Gravity
             end
-            if type(cfg.Ball) == "table" and type(cfg.Ball.Radius) == "number" and cfg.Ball.Radius > 0.5 then
-                COURT.BallRadius = cfg.Ball.Radius
+            if type(cfg.Ball) == "table" then
+                if type(cfg.Ball.Radius) == "number" and cfg.Ball.Radius > 0.5 then COURT.BallRadius = cfg.Ball.Radius end
+                if type(cfg.Ball.MaxUp) == "number" then COURT.MaxUp = cfg.Ball.MaxUp end
+                if type(cfg.Ball.MaxStraight) == "number" then COURT.MaxStraight = cfg.Ball.MaxStraight end
+                if type(cfg.Ball.MaxDown) == "number" then COURT.MaxDown = cfg.Ball.MaxDown end
+                if type(cfg.Ball.MaxServe) == "number" then COURT.MaxServe = cfg.Ball.MaxServe end
+                if type(cfg.Ball.PowerSlap) == "number" then COURT.PowerSlap = cfg.Ball.PowerSlap end
+            end
+            if type(cfg.Net) == "table" then
+                if type(cfg.Net.Top) == "number" then
+                    COURT.NetTopY = (COURT.FloorY or 40) + cfg.Net.Top
+                end
+                if type(cfg.Net.HalfWidth) == "number" then
+                    COURT.NetHalfWidth = cfg.Net.HalfWidth
+                end
             end
             if type(cfg.Court) == "table" then
                 COURT.FloorY = tonumber(cfg.Court.FloorY) or COURT.FloorY
+                if type(cfg.Net) == "table" and type(cfg.Net.Top) == "number" then
+                    COURT.NetTopY = COURT.FloorY + cfg.Net.Top
+                end
                 COURT.HalfLength = tonumber(cfg.Court.HalfLength) or COURT.HalfLength
                 COURT.HalfWidth = tonumber(cfg.Court.HalfWidth) or COURT.HalfWidth
+                COURT.ServingLineX = tonumber(cfg.Court.ServingLineX) or COURT.ServingLineX
+                COURT.BonusSpotX = tonumber(cfg.Court.BonusSpotX) or COURT.BonusSpotX
+                COURT.BonusSpotRadius = tonumber(cfg.Court.BonusSpotRadius) or COURT.BonusSpotRadius
                 COURT.NetTopY = tonumber(cfg.Court.NetTopY) or COURT.NetTopY
                 COURT.NetHalfWidth = tonumber(cfg.Court.NetHalfWidth) or COURT.NetHalfWidth
                 local orig = cfg.Court.Origin or cfg.Court.Center
@@ -6750,13 +6784,24 @@ end
         end
         cachedModules.scannedAt = now
         if not ReplicatedStorage then return end
-        local sharedFolder = ReplicatedStorage:FindFirstChild("Shared")
+        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
         if sharedFolder then
             if not cachedModules.Config then cachedModules.Config = SVB_Engine.safeRequireChild(sharedFolder, "Config") end
             if not cachedModules.Aim then cachedModules.Aim = SVB_Engine.safeRequireChild(sharedFolder, "Aim") end
             if not cachedModules.Moves then cachedModules.Moves = SVB_Engine.safeRequireChild(sharedFolder, "Moves") end
             if not cachedModules.BallSim then cachedModules.BallSim = SVB_Engine.safeRequireChild(sharedFolder, "BallSim") end
             if not cachedModules.Signature then cachedModules.Signature = SVB_Engine.safeRequireChild(sharedFolder, "Signature") end
+            if not cachedModules.Net then cachedModules.Net = SVB_Engine.safeRequireChild(sharedFolder, "Net") end
+        end
+        local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+        local clientFolder = ps and ps:FindFirstChild("Client")
+        if clientFolder then
+            if not cachedModules.Controls then cachedModules.Controls = SVB_Engine.safeRequireChild(clientFolder, "Controls") end
+            if not cachedModules.BallView then cachedModules.BallView = SVB_Engine.safeRequireChild(clientFolder, "BallView") end
+            if not cachedModules.CameraCtl then cachedModules.CameraCtl = SVB_Engine.safeRequireChild(clientFolder, "CameraCtl") end
+        end
+        if type(cachedModules.Aim) == "table" and type(cachedModules.Aim.Mine) == "table" and origCache.MineReach == 0 and type(cachedModules.Aim.Mine.reach) == "number" then
+            origCache.MineReach = cachedModules.Aim.Mine.reach
         end
 
         syncCourtConstantsFromModules()
@@ -6912,21 +6957,50 @@ end
         end
     end
 
+    local function getLiveMoves()
+        local ctrl = cachedModules.Controls
+        if type(ctrl) == "table" and type(ctrl.moves) == "function" then
+            local ok, mv = pcall(ctrl.moves)
+            if ok and type(mv) == "table" then
+                return mv
+            end
+        end
+        return nil
+    end
+    SVB_Engine.getLiveMoves = getLiveMoves
+
     local function resolveGameRemotes()
         local now = os.clock()
-        if (now - cachedRemotes.scannedAt) < 1.5 and (cachedRemotes.Act or cachedRemotes.ActFast) then
+        if (now - cachedRemotes.scannedAt) < 1.5 and (cachedRemotes.Play or cachedRemotes.PlayFast or cachedRemotes.Act) then
             return
         end
         cachedRemotes.scannedAt = now
         if not ReplicatedStorage then return end
         local remFolder = ReplicatedStorage:FindFirstChild("Remotes") or ReplicatedStorage
+        -- Real game Net.get("Act") -> Remotes.Play, Net.get("ActFast") -> Remotes.PlayFast; Act/ActFast are secondary mirrors
+        cachedRemotes.Play = remFolder:FindFirstChild("Play") or ReplicatedStorage:FindFirstChild("Play") or cachedRemotes.Play
+        cachedRemotes.PlayFast = remFolder:FindFirstChild("PlayFast") or ReplicatedStorage:FindFirstChild("PlayFast") or cachedRemotes.PlayFast
         cachedRemotes.Act = remFolder:FindFirstChild("Act") or ReplicatedStorage:FindFirstChild("Act") or cachedRemotes.Act
         cachedRemotes.ActFast = remFolder:FindFirstChild("ActFast") or ReplicatedStorage:FindFirstChild("ActFast") or cachedRemotes.ActFast
-        if not cachedRemotes.Act or not cachedRemotes.ActFast then
+        if type(cachedModules.Net) == "table" and type(cachedModules.Net.get) == "function" then
+            if not cachedRemotes.Play then
+                local okP, rP = pcall(cachedModules.Net.get, "Act")
+                if okP and typeof(rP) == "Instance" then cachedRemotes.Play = rP end
+            end
+            if not cachedRemotes.PlayFast then
+                local okPF, rPF = pcall(cachedModules.Net.get, "ActFast")
+                if okPF and typeof(rPF) == "Instance" then cachedRemotes.PlayFast = rPF end
+            end
+        end
+        if not cachedRemotes.Play or not cachedRemotes.PlayFast or not cachedRemotes.Act or not cachedRemotes.ActFast then
             for _, ch in ipairs(remFolder:GetChildren()) do
                 if ch:IsA("RemoteEvent") or ch:IsA("UnreliableRemoteEvent") then
                     local nl = string.lower(ch.Name)
-                    if not cachedRemotes.Act and (nl == "act" or nl == "action" or nl == "gameplayaction") then
+                    if not cachedRemotes.Play and nl == "play" then
+                        cachedRemotes.Play = ch
+                    elseif not cachedRemotes.PlayFast and nl == "playfast" then
+                        cachedRemotes.PlayFast = ch
+                    elseif not cachedRemotes.Act and (nl == "act" or nl == "action" or nl == "gameplayaction") then
                         cachedRemotes.Act = ch
                     elseif not cachedRemotes.ActFast and (nl == "actfast" or nl == "fastact") then
                         cachedRemotes.ActFast = ch
@@ -6935,7 +7009,7 @@ end
             end
         end
 
-        if SVB_Engine.ensureSVBNamecallHook and (SVB.SilentAim or SVB.AutoSpike or SVB.AutoServe or SVB.AutoSet or SVB.AutoReceive or SVB.AutoBlock or SVB.AutoDive or SVB.AutoPlay or SVB.BallHitbox) then
+        if SVB_Engine.ensureSVBNamecallHook and (SVB.SilentAim or SVB.AutoSpike or SVB.AutoServe or SVB.AutoSet or SVB.AutoReceive or SVB.AutoBlock or SVB.AutoDive or SVB.AutoPlay or SVB.BallHitbox or SVB.UnlockAllCosmetics) then
             pcall(SVB_Engine.ensureSVBNamecallHook)
         end
 
@@ -7020,22 +7094,43 @@ end
             end
         end
 
+        if type(cachedModules.Aim) == "table" and type(cachedModules.Aim.Mine) == "table" then
+            local anyReachOn = (SVB.BallHitbox and not forceRestore)
+                and (actionHitboxEnabled("Slap") or actionHitboxEnabled("Set") or actionHitboxEnabled("Bump") or actionHitboxEnabled("Block") or actionHitboxEnabled("Serve"))
+            local bonus = anyReachOn and math.clamp((mult - 1.0) * 4.5, 0, 12.0) or 0
+            pcall(function()
+                cachedModules.Aim.Mine.reach = (origCache.MineReach or 0) + bonus
+            end)
+        end
+
         if type(cfg.Player) == "table" and origCache.capturedPlayer then
-            if (SVB.NoLeanSlowdown or aiForceNoSlow) and not forceRestore then
-                local baseSpd = origCache.WalkSpeed or 26.785714285714285
-                safeWrite(cfg.Player, "LeanWalkSpeed", baseSpd)
-                safeWrite(cfg.Player, "TouchLeanWalkSpeed", baseSpd)
-                safeWrite(cfg.Player, "TouchLeanWalkSpeedLow", baseSpd)
+            local baseSpd = origCache.WalkSpeed or 26.785714285714285
+            local targetSpd = baseSpd
+            if not forceRestore then
+                if SVB.WalkspeedEnabled then
+                    targetSpd = math.clamp(tonumber(SVB.WalkspeedValue) or 32, 16, 120)
+                elseif SVB.AutoPlay and SVB.AISpeedBoost then
+                    local st = SVB.AIStyle or "Aggressive"
+                    targetSpd = (st == "Aggressive") and 37 or 31
+                end
+            end
+            -- Write Config.Player.WalkSpeed directly so Controls' per-frame RenderStepped loop applies our speed cleanly
+            safeWrite(cfg.Player, "WalkSpeed", targetSpd)
+
+            if (SVB.NoLeanSlowdown or aiForceNoSlow or SVB.WalkspeedEnabled) and not forceRestore then
+                safeWrite(cfg.Player, "LeanWalkSpeed", targetSpd)
+                safeWrite(cfg.Player, "TouchLeanWalkSpeed", targetSpd)
+                safeWrite(cfg.Player, "TouchLeanWalkSpeedLow", targetSpd)
             else
                 if origCache.LeanWalkSpeed then safeWrite(cfg.Player, "LeanWalkSpeed", origCache.LeanWalkSpeed) end
                 if origCache.TouchLeanWalkSpeed then safeWrite(cfg.Player, "TouchLeanWalkSpeed", origCache.TouchLeanWalkSpeed) end
                 if origCache.TouchLeanWalkSpeedLow then safeWrite(cfg.Player, "TouchLeanWalkSpeedLow", origCache.TouchLeanWalkSpeedLow) end
             end
 
-            if (SVB.NoRecovery or aiForceNoSlow) and not forceRestore then
-                safeWrite(cfg.Player, "DiveFallOverTime", 0)
-                safeWrite(cfg.Player, "DiveSaveRecover", 0)
-                safeWrite(cfg.Player, "DiveCooldown", 0.05)
+            if (SVB.NoDiveSlowdown or SVB.NoRecovery or aiForceNoSlow) and not forceRestore then
+                safeWrite(cfg.Player, "DiveFallOverTime", 0.04)
+                safeWrite(cfg.Player, "DiveSaveRecover", 0.02)
+                safeWrite(cfg.Player, "DiveCooldown", 0.08)
             else
                 if origCache.DiveFallOverTime then safeWrite(cfg.Player, "DiveFallOverTime", origCache.DiveFallOverTime) end
                 if origCache.DiveSaveRecover then safeWrite(cfg.Player, "DiveSaveRecover", origCache.DiveSaveRecover) end
@@ -7195,8 +7290,48 @@ end
             pos = nil
             vel = Vector3.zero
         end
-        if bp and bp:IsA("BasePart") then
-            local rawPos = bp.Position
+
+        -- Primary source: game's live BallView simulation (ClientBall.Ball is Anchored=true so AssemblyLinearVelocity is always 0!)
+        local bv = cachedModules.BallView
+        local gotBvVel = false
+        local bvPos, bvVel, bvMode = nil, nil, nil
+        if type(bv) == "table" then
+            if type(bv.mode) == "function" then
+                local okM, m = pcall(bv.mode)
+                if okM and type(m) == "string" then
+                    bvMode = m
+                    liveBallState.bvMode = m
+                    if m == "hover" then
+                        liveBallState.phase = "Serve"
+                    elseif m == "free" then
+                        liveBallState.phase = "Live"
+                    end
+                end
+            end
+            if type(bv.pos) == "function" then
+                local okP, p = pcall(bv.pos)
+                if okP and typeof(p) == "Vector3" then bvPos = p end
+            end
+            if type(bv.velocity) == "function" then
+                local okV, v = pcall(bv.velocity)
+                if okV and typeof(v) == "Vector3" then bvVel = v end
+            end
+            if type(bv.state) == "function" then
+                local okS, st = pcall(bv.state)
+                if okS and type(st) == "table" then
+                    if typeof(st.v) == "Vector3" and not bvVel then bvVel = st.v end
+                    if type(st.gm) == "number" then liveBallState.bvGm = st.gm end
+                end
+            end
+        end
+
+        local activePos = (bp and bp:IsA("BasePart") and bp.Position) or (bvMode ~= "hidden" and bvPos) or nil
+        if bvMode == "hidden" and (bp and bp.Transparency >= 0.98) then
+            activePos = nil
+        end
+
+        if activePos then
+            local rawPos = activePos
             pos = rawPos
             local jumped = liveBallState.prevPos and ((rawPos - liveBallState.prevPos).Magnitude > 26.0)
             if jumped then
@@ -7206,12 +7341,17 @@ end
                 liveBallState.prevTick = now
             end
 
-            local av = bp.AssemblyLinearVelocity or Vector3.zero
             local dt = (liveBallState.prevTick > 0) and (now - liveBallState.prevTick) or 0
-            if av.Magnitude > 0.25 then
-                vel = av
-            elseif not jumped and (now - liveBallState.lastSyncTick) > 0.12 and liveBallState.prevPos and dt > 0.002 and dt < 0.2 then
-                vel = (rawPos - liveBallState.prevPos) / dt
+            if typeof(bvVel) == "Vector3" and (bvVel.Magnitude > 0.05 or bvMode == "hover") then
+                vel = bvVel
+                gotBvVel = true
+            elseif bp and bp:IsA("BasePart") then
+                local av = bp.AssemblyLinearVelocity or Vector3.zero
+                if av.Magnitude > 0.25 then
+                    vel = av
+                elseif not jumped and liveBallState.prevPos and dt > 0.002 and dt < 0.2 then
+                    vel = (rawPos - liveBallState.prevPos) / dt
+                end
             end
 
             -- Detect physical hit impulses (velocity jump) & estimate curve acceleration
@@ -7600,8 +7740,25 @@ end
         return "ServeMeteor"
     end
 
+    -- Solve Aim.velocity Y-power (-1..+1) so the server's pitch/speed lands cleanly on targetPos
+    local function solvePowerForTarget(actionKind, fromPos, targetPos, airborne, preferLob)
+        if not (fromPos and targetPos) then return 0 end
+        if preferLob then return -0.75 end
+        local horizDist = Vector2.new(targetPos.X - fromPos.X, targetPos.Z - fromPos.Z).Magnitude
+        if actionKind == "slap" and airborne and fromPos.Y >= (COURT.NetTopY + 0.6) and math.abs(toCourtLocal(fromPos).X) < 24 then
+            -- Map horizontal reach (~14..38 studs) cleanly across -34 deg (power=1) .. -18 deg (power=-1)
+            local p = (26.0 - horizDist) / 10.0
+            return math.clamp(p, -1, 1)
+        elseif actionKind == "slap" then
+            -- Grounded slap: lower power shoots higher/deeper; higher power shoots flatter
+            local p = (38.0 - horizDist) / 16.0
+            return math.clamp(p, -0.45, 1)
+        end
+        return 0
+    end
+
     -- Expose Silent Aim payload solver for manual __namecall hook
-    function SVB_Engine.computeManualSilentAim(actionKind, ballPos)
+    function SVB_Engine.computeManualSilentAim(actionKind, ballPos, airborneOverride)
         local myChar = LocalPlayer and LocalPlayer.Character
         local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
         local mySide = getMyCourtSide(myHRP)
@@ -7625,14 +7782,22 @@ end
         end
 
         local preferLob = (SVB.ShotMode == "Tip / Dump") or (actionKind == "set") or (actionKind == "bump")
-        local spd = (actionKind == "serve" and COURT.MaxServe) or (preferLob and COURT.MaxUp or COURT.MaxDown)
-        local dir = solveBallisticAimDir(bp, targetPos, spd, preferLob)
+        local dir
+        if actionKind == "serve" then
+            local flatDelta = Vector3.new(targetPos.X - bp.X, 0, targetPos.Z - bp.Z)
+            dir = (flatDelta.Magnitude > 0.05) and flatDelta.Unit or fromCourtDir(oppSide, 0, 0)
+        else
+            local spd = preferLob and COURT.MaxUp or COURT.MaxDown
+            dir = solveBallisticAimDir(bp, targetPos, spd, preferLob)
+        end
+        local isAir = (airborneOverride ~= nil) and airborneOverride or (myHRP and (myHRP.Position.Y > (COURT.FloorY + 3.4)) or false)
+        local pwr = solvePowerForTarget(actionKind, bp, targetPos, isAir, preferLob)
         local curl = computeCurlSign(SVB.SpikeCurl, enemies, bp, targetPos)
         local pt = nil
         if SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)) then
             pt = 10
         end
-        return dir, curl, pt
+        return dir, curl, pt, pwr, targetPos
     end
 
     function SVB_Engine.signPayloadIfNeeded(actionKind, payload)
@@ -7657,53 +7822,164 @@ end
         return nil
     end
 
+    local function firePlayAndMirrors(actionName, payload)
+        resolveGameRemotes()
+        SVB_Ctx.isInternalActFire = true
+        -- Match real Controls v_u_289 ordering: PlayFast -> Play -> ActFast (clone) -> Act (clone)
+        if cachedRemotes.PlayFast then
+            pcall(function() cachedRemotes.PlayFast:FireServer(actionName, payload) end)
+        end
+        if cachedRemotes.Play and cachedRemotes.Play ~= cachedRemotes.PlayFast then
+            pcall(function() cachedRemotes.Play:FireServer(actionName, payload) end)
+        end
+        local mirrorPayload = payload
+        if type(payload) == "table" then
+            if type(table.clone) == "function" then
+                mirrorPayload = table.clone(payload)
+            else
+                mirrorPayload = {}
+                for k, v in pairs(payload) do mirrorPayload[k] = v end
+            end
+        end
+        if cachedRemotes.ActFast and cachedRemotes.ActFast ~= cachedRemotes.PlayFast and cachedRemotes.ActFast ~= cachedRemotes.Play then
+            pcall(function() cachedRemotes.ActFast:FireServer(actionName, mirrorPayload) end)
+        end
+        if cachedRemotes.Act and cachedRemotes.Act ~= cachedRemotes.ActFast and cachedRemotes.Act ~= cachedRemotes.Play then
+            pcall(function() cachedRemotes.Act:FireServer(actionName, mirrorPayload) end)
+        end
+        SVB_Ctx.isInternalActFire = false
+    end
+
+    local function shiftRootForHitbox(actionKind, originPos, ballPos, mySide)
+        if not (SVB.BallHitbox and typeof(originPos) == "Vector3" and typeof(ballPos) == "Vector3") then
+            return originPos
+        end
+        local actTitle = (actionKind == "slap" and "Slap") or (actionKind == "set" and "Set") or (actionKind == "bump" and "Bump") or (actionKind == "serve" and "Serve") or (actionKind == "body" and "Dive") or nil
+        local enabled = true
+        if actTitle and type(SVB.PerActionHitbox) == "table" and #SVB.PerActionHitbox > 0 then
+            enabled = false
+            for _, v in ipairs(SVB.PerActionHitbox) do
+                if string.lower(tostring(v)) == string.lower(actTitle) then enabled = true break end
+            end
+        end
+        if not enabled then return originPos end
+        local delta = ballPos - originPos
+        local d = delta.Magnitude
+        if d <= 5.2 or d > 36 then return originPos end
+        local shiftAmt = math.min(d - 4.2, 9.0)
+        local shifted = originPos + delta.Unit * shiftAmt
+        if mySide == 1 or mySide == -1 then
+            local loc = toCourtLocal(shifted)
+            if (loc.X * mySide) < 0.65 then
+                shifted = fromCourtLocal(mySide * 0.65, loc.Y, loc.Z)
+            end
+        end
+        return shifted
+    end
+    SVB_Engine.shiftRootForHitbox = shiftRootForHitbox
+
     local function fireActRemote(actionKind, ballPos, aimDir, curlSide, opts)
+        resolveGameRemotes()
         opts = opts or {}
-        local schema = SVB_Ctx.observedActSchema[actionKind] or SVB_Ctx.observedActSchema._any
-        local timeNow = (schema and schema.useClockTime) and os.clock() or workspace:GetServerTimeNow()
+        local netMod = cachedModules.Net
+        local bv = cachedModules.BallView
+        local aimMod = cachedModules.Aim
+        local mv = getLiveMoves()
+
+        local nowNet = (type(netMod) == "table" and type(netMod.now) == "function") and netMod.now() or workspace:GetServerTimeNow()
+        local myChar = LocalPlayer and LocalPlayer.Character
+        local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local rawOriginPos = opts.origin or (myHRP and myHRP.Position) or Vector3.new(0, COURT.FloorY + 3, 0)
+        local mySideTmp = getMyCourtSide(myHRP)
+        local originPos = shiftRootForHitbox(actionKind, rawOriginPos, ballPos, mySideTmp)
+        local rootVel = (myHRP and myHRP.AssemblyLinearVelocity) or Vector3.zero
+        local mySide = getMyCourtSide(myHRP)
+        local isAirborne = (opts.airborne ~= nil) and opts.airborne or (mv and type(mv.grounded) == "function" and (not mv:grounded())) or (originPos.Y > (COURT.FloorY + 3.4))
+        local isSoft = (mv and mv.state == "Floating") or false
+        local seq = (type(bv) == "table" and type(bv.seq) == "function") and bv.seq() or 0
+        SVB_Ctx.ridCounter = (SVB_Ctx.ridCounter or 0) + 1
+        local rid = SVB_Ctx.ridCounter
+
+        local powerVal = opts.power
+        if powerVal == nil then
+            powerVal = opts.targetPos and solvePowerForTarget(actionKind, ballPos, opts.targetPos, isAirborne, opts.preferLob) or 0
+        end
+
+        -- Predict hit locally via BallView.predictHit so client physics & rid sync cleanly (0ms lag, no double-trigger)
+        if type(bv) == "table" and type(bv.predictHit) == "function" and myChar then
+            local hitVel = nil
+            local gm = 1
+            local myTeam = myChar:GetAttribute("Team")
+            if type(aimMod) == "table" and type(aimMod.velocity) == "function" then
+                local okV, v = pcall(aimMod.velocity, actionKind, ballPos, aimDir, {
+                    side = mySide,
+                    power = powerVal,
+                    airborne = isAirborne,
+                    soft = isSoft,
+                    powered = (myChar:GetAttribute("Powered") == true),
+                    pull = opts.pull,
+                })
+                if okV and typeof(v) == "Vector3" then hitVel = v end
+                if type(aimMod.passGm) == "function" and actionKind ~= "body" then
+                    local okG, gVal = pcall(aimMod.passGm, actionKind, { airborne = isAirborne })
+                    if okG and type(gVal) == "number" then gm = gVal end
+                end
+            end
+            if not hitVel then
+                local spd = (actionKind == "set" or actionKind == "bump") and COURT.MaxUp or COURT.MaxDown
+                hitVel = aimDir * spd
+            end
+            pcall(function()
+                bv.touchKind = actionKind
+                bv.predictHit(ballPos, hitVel, myTeam, nowNet, (gm == 1 and nil or gm), (actionKind ~= "body" and not opts.dig), opts.move, nil, rid)
+                if bv.lockTo then bv.lockTo(actionKind == "slap" and myChar or nil) end
+                if bv.bodyLockTo then bv.bodyLockTo(actionKind == "body" and myChar or nil) end
+                if bv.runAfter then bv.runAfter(myChar, actionKind) end
+            end)
+        end
+
         local payload = {
-            b = ballPos,
-            d = aimDir,
-            o = opts.origin or ballPos,
-            at = timeNow,
-            cs = curlSide or 0,
-            pt = opts.pt or (SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)) and 15 or 75),
-            early = opts.early,
+            aim = aimDir,
+            power = powerVal,
+            airborne = isAirborne,
+            soft = isSoft,
+            pull = opts.pull,
+            ballPos = ballPos,
+            rootPos = originPos,
+            rootVel = rootVel,
+            t = nowNet,
+            seq = seq,
+            lying = opts.lying,
+            dig = opts.dig and true or nil,
             receive = opts.receive,
-            dig = opts.dig,
-            late = opts.late,
+            early = opts.early,
+            pt = opts.pt or ((SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100))) and 10 or 75),
+            late = opts.late and true or nil,
             move = opts.move,
+            cs = curlSide,
+            rid = rid,
+            replaces = opts.replaces,
+            o = originPos,
+            b = ballPos,
+            at = nowNet,
+            d = aimDir,
         }
+        local schema = SVB_Ctx.observedActSchema[actionKind] or SVB_Ctx.observedActSchema._any
         if schema and schema.sigKey then
             local sigVal = SVB_Engine.signPayloadIfNeeded(actionKind, payload)
             if sigVal ~= nil then
                 payload[schema.sigKey] = sigVal
             end
-        elseif not schema and cachedModules.Signature then
-            local sigVal = SVB_Engine.signPayloadIfNeeded(actionKind, payload)
-            if sigVal ~= nil then
-                payload.sig = sigVal
-            end
         end
 
-        SVB_Ctx.isInternalActFire = true
-        if schema and schema.primaryName then
-            local rem = cachedRemotes[schema.primaryName] or cachedRemotes.ActFast or cachedRemotes.Act
-            if rem then
-                pcall(function() rem:FireServer(actionKind, payload) end)
-            end
-            if schema.secondaryName and cachedRemotes[schema.secondaryName] and cachedRemotes[schema.secondaryName] ~= rem then
-                pcall(function() cachedRemotes[schema.secondaryName]:FireServer(actionKind, payload) end)
-            end
-        else
-            if cachedRemotes.ActFast then
-                pcall(function() cachedRemotes.ActFast:FireServer(actionKind, payload) end)
-            end
-            if cachedRemotes.Act and cachedRemotes.Act ~= cachedRemotes.ActFast then
-                pcall(function() cachedRemotes.Act:FireServer(actionKind, payload) end)
-            end
+        firePlayAndMirrors(actionKind, payload)
+
+        local ctrl = cachedModules.Controls
+        if type(ctrl) == "table" and ctrl.onLocalSlap and actionKind ~= "body" then
+            pcall(function()
+                ctrl.onLocalSlap:Fire(actionKind, ballPos, COURT.MaxDown, false, aimDir * COURT.MaxDown, false, opts.move, nil, isAirborne, isAirborne, rid)
+            end)
         end
-        SVB_Ctx.isInternalActFire = false
 
         -- Local rally & hit-FX update
         if actionKind == "slap" or actionKind == "set" or actionKind == "bump" or actionKind == "body" or actionKind == "serve" then
@@ -7752,11 +8028,19 @@ end
                 myHum.WalkSpeed = baseSpd
             end
         end
-        if (SVB.NoRecovery or aiAggressive) and cachedModules.Moves and type(cachedModules.Moves._release) == "function" then
-            local st = cachedModules.Moves.state
+        local mv = getLiveMoves()
+        if (SVB.NoRecovery or aiAggressive) and mv then
+            local st = mv.state
             if st == "FallOver" or st == "Rolling" then
-                pcall(cachedModules.Moves._release)
+                if type(mv._release) == "function" then
+                    pcall(mv._release, mv)
+                end
+                mv.cooldownUntil = 0
             end
+        end
+        if (SVB.NoDiveSlowdown or SVB.NoRecovery or aiAggressive) and mv then
+            mv.cooldownUntil = 0
+            mv.down = 0
         end
     end
 
@@ -7794,31 +8078,63 @@ end
     end
 
     local wasAiSteering = false
-    -- Runs inside RenderPriority 201 (after Roblox ControlModule clears MoveDirection at Priority 100) AND Stepped!
+    local function clearTouchSteer()
+        local ctrl = cachedModules.Controls
+        if type(ctrl) == "table" and type(ctrl.setTouchMove) == "function" then
+            pcall(ctrl.setTouchMove, Vector2.zero, Vector2.zero)
+        end
+    end
+
+    local function triggerNativeJump(myHum)
+        local ctrl = cachedModules.Controls
+        if type(ctrl) == "table" and type(ctrl.jump) == "function" then
+            local ok = pcall(ctrl.jump)
+            if ok then return end
+        end
+        if myHum then myHum.Jump = true end
+    end
+
+    -- Steers through Controls.setTouchMove (since PlayerModule is disabled and Controls drives v_u_1019 + Moves.steer!)
     function State.stepSVBMovement()
-        if SVB.Unloaded or State.Unloaded or not State.isAuthorized then return end
+        if SVB.Unloaded or State.Unloaded or not State.isAuthorized then
+            if wasAiSteering then
+                wasAiSteering = false
+                clearTouchSteer()
+            end
+            return
+        end
         local myChar = LocalPlayer and LocalPlayer.Character
         local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
         local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
         if not (myChar and myHum and myHRP) then
-            wasAiSteering = false
+            if wasAiSteering then
+                wasAiSteering = false
+                clearTouchSteer()
+            end
             return
         end
 
         if not SVB.AutoPlay or not SVB_Ctx.desiredMoveTarget then
             if wasAiSteering then
                 wasAiSteering = false
+                clearTouchSteer()
                 pcall(function() myHum:Move(Vector3.zero, false) end)
             end
             return
         end
         if SVB.AIYieldOnManual and isManualMovementKeyHeld() then
             SVB_Ctx.manualYieldUntil = os.clock() + 0.35
-            wasAiSteering = false
+            if wasAiSteering then
+                wasAiSteering = false
+                clearTouchSteer()
+            end
             return
         end
         if os.clock() < (SVB_Ctx.manualYieldUntil or 0) then
-            wasAiSteering = false
+            if wasAiSteering then
+                wasAiSteering = false
+                clearTouchSteer()
+            end
             return
         end
 
@@ -7826,14 +8142,34 @@ end
         if flatDelta.Magnitude > 0.85 then
             wasAiSteering = true
             local moveDir = flatDelta.Unit
-            myHum:Move(moveDir, false)
-            if myHum.MoveDirection.Magnitude < 0.05 then
-                pcall(function() myHum:MoveTo(SVB_Ctx.desiredMoveTarget) end)
+            local ctrl = cachedModules.Controls
+            local camCtl = cachedModules.CameraCtl
+            if type(ctrl) == "table" and type(ctrl.setTouchMove) == "function" then
+                local camFwd = nil
+                if type(camCtl) == "table" and type(camCtl.forward) == "function" then
+                    local okF, f = pcall(camCtl.forward)
+                    if okF and typeof(f) == "Vector3" then camFwd = f end
+                end
+                if not camFwd then
+                    local cam = workspace and workspace.CurrentCamera
+                    local lv = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+                    local flatLv = Vector3.new(lv.X, 0, lv.Z)
+                    camFwd = (flatLv.Magnitude > 0.01) and flatLv.Unit or Vector3.new(0, 0, -1)
+                end
+                local camRight = Vector3.new(-camFwd.Z, 0, camFwd.X)
+                local stickX = moveDir:Dot(camRight)
+                local stickY = moveDir:Dot(camFwd)
+                local stick = Vector2.new(stickX, stickY)
+                if stick.Magnitude > 1 then stick = stick.Unit end
+                pcall(ctrl.setTouchMove, Vector2.zero, stick)
+            else
+                myHum:Move(moveDir, false)
             end
         else
             if wasAiSteering then
                 wasAiSteering = false
-                myHum:Move(Vector3.zero, false)
+                clearTouchSteer()
+                pcall(function() myHum:Move(Vector3.zero, false) end)
             end
         end
     end
@@ -7974,8 +8310,19 @@ end
                 end
             end
 
-            -- 2. Auto Serve (strict serving turn check; avoids apex false triggers during rallies)
-            local isExplicitServe = (myChar:GetAttribute("Serving") == true) or (LocalPlayer:GetAttribute("Serving") == true)
+            -- 2. Auto Serve (uses BallView.hoverModel/Controls.isServing + fires exact Controls serve packet on PlayFast/Play)
+            local bv = cachedModules.BallView
+            local ctrlMod = cachedModules.Controls
+            local bvIsServing = false
+            if type(ctrlMod) == "table" and type(ctrlMod.isServing) == "function" then
+                local okS, resS = pcall(ctrlMod.isServing)
+                if okS and resS == true then bvIsServing = true end
+            elseif type(bv) == "table" and type(bv.mode) == "function" and type(bv.hoverModel) == "function" then
+                local okM, m = pcall(bv.mode)
+                local okH, hm = pcall(bv.hoverModel)
+                if okM and m == "hover" and okH and hm == myChar then bvIsServing = true end
+            end
+            local isExplicitServe = bvIsServing or (myChar:GetAttribute("Serving") == true) or (LocalPlayer:GetAttribute("Serving") == true)
             local allyAtServeLine = false
             for _, a in ipairs(allies) do
                 local aLoc = a.localPos or toCourtLocal(a.pos)
@@ -7985,8 +8332,7 @@ end
                 end
             end
             local isServingState = isExplicitServe
-                or (not allyAtServeLine and liveBallState.phase == "Serve" and ballVel.Magnitude < 1.2 and distToBall <= serveReach and (localHRP.X * mySide) >= (COURT.ServingLineX - 6))
-                or (not allyAtServeLine and ballPos.Y <= (COURT.FloorY + 6.8) and ballVel.Magnitude < 0.8 and distToBall < 8.5 and (localHRP.X * mySide) >= (COURT.ServingLineX - 5))
+                or (not bv and not allyAtServeLine and liveBallState.phase == "Serve" and ballVel.Magnitude < 1.2 and distToBall <= serveReach and (localHRP.X * mySide) >= (COURT.ServingLineX - 6))
 
             if wantAutoServe and isServingState and (now - actionCooldowns.serve) > 0.95 then
                 actionCooldowns.serve = now
@@ -7994,32 +8340,44 @@ end
                 local effServeType = SVB.AutoServe and SVB.ServeType or (aiAggressive and "Rocket" or "Normal")
                 local srvTarget = computeServeTarget(effServeAim, oppSide, enemies, true)
                 local srvArc = resolveServeArcValue(effServeType, srvTarget)
-                local srvDir = solveBallisticAimDir(ballPos, srvTarget, COURT.MaxServe, srvArc == "ServeSky")
+                local hoverPos = (type(bv) == "table" and type(bv.hoverPosFor) == "function" and bv.hoverPosFor(myChar)) or ballPos
+                local flatAim = Vector3.new(srvTarget.X - hoverPos.X, 0, srvTarget.Z - hoverPos.Z)
+                local srvAimDir = (flatAim.Magnitude > 0.05) and flatAim.Unit or fromCourtDir(oppSide, 0, 0)
+                local numericArc = (type(srvArc) == "number" and srvArc)
+                    or (effServeType == "Short" and 0 or (srvArc == "ServeSky" and 2 or 1))
+                local moveId = (type(srvArc) == "string") and srvArc or nil
+                local netMod = cachedModules.Net
+                local nowNet = (type(netMod) == "table" and type(netMod.now) == "function") and netMod.now() or workspace:GetServerTimeNow()
+
                 rotateCharToward(myHRP, myHum, srvTarget)
-                SVB_Ctx.isInternalActFire = true
-                if cachedRemotes.Act then
-                    pcall(function() cachedRemotes.Act:FireServer("arc", srvArc) end)
-                    pcall(function() cachedRemotes.Act:FireServer("serve", { d = srvDir, b = ballPos, at = workspace:GetServerTimeNow() }) end)
-                end
-                if cachedRemotes.ActFast and cachedRemotes.ActFast ~= cachedRemotes.Act then
-                    pcall(function() cachedRemotes.ActFast:FireServer("serve", { d = srvDir, b = ballPos, at = workspace:GetServerTimeNow() }) end)
-                end
-                SVB_Ctx.isInternalActFire = false
                 if (SVB.ServeJump or aiAggressive) and not airborne and (effServeType == "Rocket" or effServeType == "Topspin" or effServeType == "Smart") then
-                    myHum.Jump = true
+                    triggerNativeJump(myHum)
                 end
-                task.delay(0.18, function()
-                    if not SVB.Unloaded and (SVB.AutoServe or SVB.AutoPlay) then
-                        local cNow = LocalPlayer and LocalPlayer.Character
-                        local hNow = cNow and cNow:FindFirstChild("HumanoidRootPart")
-                        local bNow = findBallPart(hNow and hNow.Position)
-                        local pNow = bNow and bNow.Position or ballPos
-                        if hNow then
-                            local dNow = solveBallisticAimDir(pNow, srvTarget, COURT.MaxServe, srvArc == "ServeSky")
-                            fireActRemote("slap", pNow, dNow, curlSide, { origin = hNow.Position, pt = 10, move = srvArc })
+
+                -- Predict locally through BallView if available & send exact PlayFast/Play serve packet
+                if type(bv) == "table" and type(bv.predictHit) == "function" and type(ctrlMod) == "table" and type(ctrlMod.serveVelocity) == "function" then
+                    pcall(function()
+                        if moveId or numericArc ~= ctrlMod.serveArc then
+                            ctrlMod.serveArc = numericArc
+                            if cachedRemotes.Play then cachedRemotes.Play:FireServer("arc", moveId or numericArc) end
                         end
-                    end
-                end)
+                        local velS, gmS, mvS, powerS, extraS = ctrlMod.serveVelocity(hoverPos, srvAimDir, mySide)
+                        if typeof(velS) == "Vector3" then
+                            bv.predictHit(hoverPos, velS, myChar:GetAttribute("Team"), nowNet, (mvS or powerS) and gmS or nil, nil, mvS, powerS, nil, extraS and extraS.up or nil)
+                        end
+                    end)
+                end
+
+                firePlayAndMirrors("serve", {
+                    aim = srvAimDir,
+                    arc = numericArc,
+                    p = hoverPos,
+                    t = nowNet,
+                    move = moveId,
+                    d = srvAimDir,
+                    b = hoverPos,
+                    at = nowNet,
+                })
             end
 
             -- 3. Valid Ally Team Combo Perfecter check
@@ -8048,8 +8406,15 @@ end
                     or (ballVel.Y < 0 and ballPos.Y >= (COURT.NetTopY - 1.5))
                     or (mustClearNow and ballPos.Y >= (COURT.FloorY + 3.6))
                 local skipDefensiveSpike = (aiActive and not SVB.AutoSpike and aiStyle == "Defensive" and not mustClearNow)
+                local deferToPass = (wantAutoSet or wantAutoReceive) and (not airborne) and (not mustClearNow) and (touchesUsed == 0) and math.abs(localBall.X) > 22.0
+                local aimMod = cachedModules.Aim
+                local nativeInReach = true
+                if not SVB.BallHitbox and type(aimMod) == "table" and type(aimMod.inReach) == "function" then
+                    local okR, inR = pcall(aimMod.inReach, "slap", myHRP.Position, aimDir, ballPos, 1.0)
+                    if okR then nativeInReach = (inR == true) or (distToBall <= 7.2) end
+                end
 
-                if not skipDefensiveSpike and canTriggerSpike and heightReady and distToBall <= slapReach then
+                if not skipDefensiveSpike and not deferToPass and canTriggerSpike and heightReady and distToBall <= slapReach and nativeInReach then
                     if passesReactionGate("spike", now, aiAggressive) then
                         actionCooldowns.slap = now
                         local manualFwd = myHRP.CFrame.LookVector
@@ -8062,11 +8427,18 @@ end
                         end
                         local perfectRoll = aiAggressive or (SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)))
                         local timingPt = (perfectRoll or teamComboWindow) and 10 or 70
-                        fireActRemote("slap", ballPos, finalDir, curlSide, { origin = myHRP.Position, pt = timingPt, early = teamComboWindow or aiAggressive })
+                        fireActRemote("slap", ballPos, finalDir, curlSide, {
+                            origin = myHRP.Position,
+                            pt = timingPt,
+                            early = (teamComboWindow or aiAggressive) and 0.04 or nil,
+                            targetPos = silentTargetPos,
+                            preferLob = preferLobShot,
+                            airborne = airborne,
+                        })
                     end
-                elseif not skipDefensiveSpike and SVB.SpikeMode == "Default" and not airborne and distToBall <= (slapReach + 4.5) and ballPos.Y > (COURT.FloorY + 6.0) and math.abs(localBall.X) < 36 and (now - actionCooldowns.jump) > 0.38 then
+                elseif not skipDefensiveSpike and not deferToPass and SVB.SpikeMode == "Default" and not airborne and distToBall <= (slapReach + 4.5) and ballPos.Y > (COURT.FloorY + 6.0) and math.abs(localBall.X) < 36 and (now - actionCooldowns.jump) > 0.38 then
                     actionCooldowns.jump = now
-                    myHum.Jump = true
+                    triggerNativeJump(myHum)
                 end
             end
 
@@ -8085,13 +8457,13 @@ end
                     local blockZ = math.clamp(localBall.Z * 0.65 + atkLoc.Z * 0.35, -COURT.NetHalfWidth + 1.5, COURT.NetHalfWidth - 1.5)
                     if math.abs(localHRP.Z - blockZ) <= 8.5 and not airborne and (now - actionCooldowns.jump) > 0.46 then
                         actionCooldowns.jump = now
-                        myHum.Jump = true
+                        triggerNativeJump(myHum)
                     end
                     if airborne and distToBall <= blockReach and math.abs(localBall.X) < 11.0 then
                         actionCooldowns.slap = now
                         local blkTarget = pickSafestOpenCorner(oppSide, enemies, false, true)
                         local blkDir = solveBallisticAimDir(ballPos, blkTarget, COURT.MaxDown, false)
-                        fireActRemote("slap", ballPos, blkDir, 0, { origin = myHRP.Position, pt = 14 })
+                        fireActRemote("slap", ballPos, blkDir, 0, { origin = myHRP.Position, pt = 14, targetPos = blkTarget, airborne = true })
                     end
                 end
             end
@@ -8109,7 +8481,7 @@ end
                     if passesReactionGate("set", now, aiAggressive) then
                         actionCooldowns.set = now
                         local setDir = solveBallisticAimDir(ballPos, setGoal, COURT.MaxUp, true)
-                        fireActRemote("set", ballPos, setDir, 0, { origin = myHRP.Position, pt = 16 })
+                        fireActRemote("set", ballPos, setDir, 0, { origin = myHRP.Position, pt = 16, pull = (setGoal - ballPos), targetPos = setGoal, preferLob = true })
                     end
                 elseif wantAutoReceive and (now - actionCooldowns.bump) > 0.38 and distToBall <= bumpReach and ballPos.Y < (COURT.NetTopY + 1.8) then
                     if passesReactionGate("receive", now, aiAggressive) then
@@ -8145,27 +8517,36 @@ end
                         local recDir = solveBallisticAimDir(ballPos, passGoal, mustClearNow and COURT.MaxStraight or COURT.MaxUp, true)
                         fireActRemote(chosenAct, ballPos, recDir, 0, { origin = myHRP.Position, receive = true, dig = (chosenAct == "body"), pt = 18 })
                     end
-                elseif wantAutoDive and pred and pred.landPos and landLoc and pred.inBounds and (landLoc.X * mySide) > 1.8 and pred.landTime <= 0.48 and (now - actionCooldowns.dive) > 0.60 then
+                elseif wantAutoDive and pred and pred.landPos and landLoc and pred.inBounds and (landLoc.X * mySide) > 1.8 and pred.landTime <= 0.62 and (now - actionCooldowns.dive) > 0.55 then
                     local horizLandDist = (Vector2.new(pred.landPos.X, pred.landPos.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
-                    local mvState = cachedModules.Moves and cachedModules.Moves.state
-                    local canDiveNow = (not airborne) and mvState ~= "Dive" and mvState ~= "FallOver"
-                    if canDiveNow and horizLandDist <= diveReach and horizLandDist > 4.0 then
+                    local mv = getLiveMoves()
+                    local mvState = mv and mv.state or nil
+                    local notBusy = (not mv) or (type(mv.busy) ~= "function") or (not mv:busy())
+                    local cdOk = (not mv) or (os.clock() >= (mv.cooldownUntil or 0))
+                    local canDiveNow = (not airborne) and notBusy and cdOk and mvState ~= "Diving" and mvState ~= "FallOver" and mvState ~= "Rolling"
+                    if canDiveNow and horizLandDist <= diveReach and horizLandDist > 3.0 then
                         actionCooldowns.dive = now
                         local diveVec = Vector3.new(pred.landPos.X - myHRP.Position.X, 0, pred.landPos.Z - myHRP.Position.Z)
                         if diveVec.Magnitude > 0.2 then
                             local diveDir = diveVec.Unit
                             rotateCharToward(myHRP, myHum, pred.landPos)
-                            local isEdge = (math.abs(landLoc.X) > (COURT.HalfLength - 2.5)) or (math.abs(landLoc.Z) > (COURT.HalfWidth - 2.5))
-                            SVB_Ctx.isInternalActFire = true
-                            if cachedRemotes.Act then
-                                pcall(function() cachedRemotes.Act:FireServer(isEdge and "edgeDive" or "dive", diveDir) end)
+                            local usedNativeDive = false
+                            if mv and type(mv.dive) == "function" then
+                                mv.edge = (SVB.NoDiveSlowdown or SVB.NoRecovery or aiAggressive) and nil or "watch"
+                                local okD, didDive = pcall(mv.dive, mv, diveDir)
+                                if okD and didDive then
+                                    usedNativeDive = true
+                                    if mv.lastEdge and cachedRemotes.Play then
+                                        SVB_Ctx.isInternalActFire = true
+                                        pcall(function() cachedRemotes.Play:FireServer("edgeDive", mv.lastEdge) end)
+                                        SVB_Ctx.isInternalActFire = false
+                                    end
+                                end
                             end
-                            if cachedRemotes.ActFast and cachedRemotes.ActFast ~= cachedRemotes.Act then
-                                pcall(function() cachedRemotes.ActFast:FireServer(isEdge and "edgeDive" or "dive", diveDir) end)
+                            if not usedNativeDive then
+                                local diveSpd = math.clamp(horizLandDist / math.max(pred.landTime, 0.16), 36, 54)
+                                myHRP.AssemblyLinearVelocity = Vector3.new(diveDir.X * diveSpd, 8.5, diveDir.Z * diveSpd)
                             end
-                            SVB_Ctx.isInternalActFire = false
-                            local diveSpd = math.clamp(horizLandDist / math.max(pred.landTime, 0.16), 34, 54)
-                            myHRP.AssemblyLinearVelocity = Vector3.new(diveDir.X * diveSpd, 7.5, diveDir.Z * diveSpd)
                         end
                     end
                 end
@@ -8221,15 +8602,10 @@ end
                         local hDist = (Vector2.new(moveTarget.X, moveTarget.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
                         if hDist < 8.5 and ballPos.Y > (COURT.FloorY + 7.0) and not airborne and (now - actionCooldowns.jump) > 0.36 then
                             actionCooldowns.jump = now
-                            myHum.Jump = true
+                            triggerNativeJump(myHum)
                         elseif hDist < 7.2 and airborne and ballPos.Y > (myHRP.Position.Y + 3.8) and (now - actionCooldowns.djump) > 0.42 then
                             actionCooldowns.djump = now
-                            SVB_Ctx.isInternalActFire = true
-                            if cachedRemotes.Act then
-                                pcall(function() cachedRemotes.Act:FireServer("djump") end)
-                            end
-                            SVB_Ctx.isInternalActFire = false
-                            myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+                            triggerNativeJump(myHum)
                         end
                     elseif aiStyle == "Balanced" then
                         local allyCloser = false
@@ -8264,7 +8640,7 @@ end
                         SVB_Ctx.lastAiState.mode = "Net Block Shadow"
                         if (ballPos - enemyThreat.pos).Magnitude < 10 and enemyThreat.pos.Y > (COURT.FloorY + 3.5) and not airborne and (now - actionCooldowns.jump) > 0.48 then
                             actionCooldowns.jump = now
-                            myHum.Jump = true
+                            triggerNativeJump(myHum)
                         end
                     elseif aiStyle == "Balanced" then
                         moveTarget = fromCourtLocal(mySide * 23.0, COURT.FloorY, math.clamp(-eLoc.Z * 0.45, -20, 20))
@@ -10153,8 +10529,8 @@ end)()
                     local isInvoke = (method == "InvokeServer" or method == "invokeServer")
                     if isFire or isInvoke then
                         local rName = self.Name or ""
-                        -- 2. Observe real client Act/ActFast schema & apply Manual Silent Aim redirection
-                        if isFire and not SVB_Ctx.isInternalActFire and (rName == "Act" or rName == "ActFast") then
+                        -- 2. Intercept Play/PlayFast (and Act/ActFast mirrors) & apply Manual Silent Aim redirection
+                        if isFire and not SVB_Ctx.isInternalActFire and (rName == "Play" or rName == "PlayFast" or rName == "Act" or rName == "ActFast") then
                             local action, payload = ...
                             if type(action) == "string" and type(payload) == "table" then
                                 local sigKey = nil
@@ -10189,14 +10565,50 @@ end)()
                                     end
                                 end
 
+                                if SVB.BallHitbox and (action == "slap" or action == "set" or action == "bump" or action == "body") and SVB_Engine.shiftRootForHitbox then
+                                    local rPos = payload.rootPos or payload.o
+                                    local bPos = payload.ballPos or payload.b
+                                    if typeof(rPos) == "Vector3" and typeof(bPos) == "Vector3" then
+                                        local hrp = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                                        local side = hrp and getMyCourtSide(hrp) or nil
+                                        local adjRoot = SVB_Engine.shiftRootForHitbox(action, rPos, bPos, side)
+                                        if payload.rootPos ~= nil then payload.rootPos = adjRoot end
+                                        if payload.o ~= nil then payload.o = adjRoot end
+                                    end
+                                end
                                 if SVB.SilentAim and (action == "slap" or action == "set" or action == "bump" or action == "serve") and SVB_Engine.computeManualSilentAim then
-                                    local aimDir, curlSide, optPt = SVB_Engine.computeManualSilentAim(action, payload.b or payload.o)
+                                    local nowClk = os.clock()
+                                    local cacheKey = action .. ":" .. tostring(payload.rid or payload.seq or "srv")
+                                    local cached = SVB_Ctx.silentAimCache[cacheKey]
+                                    local aimDir, curlSide, optPt, powerVal
+                                    if cached and (nowClk - cached.at) < 0.14 then
+                                        aimDir, curlSide, optPt, powerVal = cached.aimDir, cached.curlSide, cached.optPt, cached.powerVal
+                                    else
+                                        aimDir, curlSide, optPt, powerVal = SVB_Engine.computeManualSilentAim(action, payload.ballPos or payload.b or payload.p or payload.o, payload.airborne)
+                                        if typeof(aimDir) == "Vector3" then
+                                            SVB_Ctx.silentAimCache[cacheKey] = {
+                                                at = nowClk,
+                                                aimDir = aimDir,
+                                                curlSide = curlSide,
+                                                optPt = optPt,
+                                                powerVal = powerVal,
+                                            }
+                                        end
+                                    end
                                     if typeof(aimDir) == "Vector3" then
-                                        payload.d = aimDir
+                                        if payload.aim ~= nil or action == "serve" or rName == "Play" or rName == "PlayFast" then
+                                            payload.aim = aimDir
+                                        end
+                                        if payload.d ~= nil or action ~= "serve" then
+                                            payload.d = aimDir
+                                        end
+                                        if action == "slap" and type(powerVal) == "number" then
+                                            payload.power = powerVal
+                                        end
                                         if curlSide ~= nil and (action == "slap" or action == "serve") then
                                             payload.cs = curlSide
                                         end
-                                        if optPt ~= nil then
+                                        if optPt ~= nil and action ~= "serve" then
                                             payload.pt = optPt
                                         end
                                         if sigKey and SVB_Engine.signPayloadIfNeeded then
@@ -10471,10 +10883,21 @@ end)()
                 origPlayerCaps.JumpPower = myHum.JumpPower
                 origPlayerCaps.UseJumpPower = myHum.UseJumpPower
             end
+            local cfgP = cachedModules.Config and cachedModules.Config.Player
             if SVB.WalkspeedEnabled then
                 local targetWs = math.clamp(tonumber(SVB.WalkspeedValue) or 32, 16, 120)
+                if type(cfgP) == "table" then
+                    pcall(function()
+                        if table.isfrozen and table.isfrozen(cfgP) and type(setreadonly) == "function" then setreadonly(cfgP, false) end
+                        cfgP.WalkSpeed = targetWs
+                        cfgP.LeanWalkSpeed = targetWs
+                        cfgP.TouchLeanWalkSpeed = targetWs
+                        cfgP.TouchLeanWalkSpeedLow = targetWs
+                    end)
+                end
                 if myHum.WalkSpeed ~= targetWs then myHum.WalkSpeed = targetWs end
             elseif origPlayerCaps.prevWsOn and origPlayerCaps.WalkSpeed and not (SVB.AutoPlay and SVB.AISpeedBoost) then
+                pcall(SVB_Engine.syncAllHooks)
                 myHum.WalkSpeed = origPlayerCaps.WalkSpeed
             end
             origPlayerCaps.prevWsOn = SVB.WalkspeedEnabled
@@ -10535,8 +10958,9 @@ end)()
                 end)
             end
             if workspace:GetAttribute("VoteSkip") == true or (LocalPlayer:GetAttribute("Watching") == true) then
-                if cachedRemotes.Act then
-                    pcall(function() cachedRemotes.Act:FireServer("replaySkip") end)
+                local skipRem = cachedRemotes.Play or cachedRemotes.Act
+                if skipRem then
+                    pcall(function() skipRem:FireServer("replaySkip") end)
                 end
             end
             local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -10590,11 +11014,12 @@ end)()
             end
         end
 
-        if SVB.AutoEmote and (now - extraTimers.emoteAt) >= 3.2 and cachedRemotes.Act then
+        local emoteRem = cachedRemotes.Play or cachedRemotes.Act
+        if SVB.AutoEmote and (now - extraTimers.emoteAt) >= 3.2 and emoteRem then
             extraTimers.emoteAt = now
             local pick = SVB.SelectedEmote or "Random"
             local emoteId = EMOTE_NAME_TO_ID[pick] or EMOTE_LIST[math.random(1, #EMOTE_LIST)].id
-            pcall(function() cachedRemotes.Act:FireServer("emote", emoteId) end)
+            pcall(function() emoteRem:FireServer("emote", emoteId) end)
         end
 
         if SVB.AutoClaimRewards and not inMatch and (now - extraTimers.rewardsAt) >= 3.5 then
@@ -10682,6 +11107,12 @@ end)()
         SVB.CourtGridESP = false
         SVB.RallyHUD = false
         SVB_Ctx.suppressPromptsUntil = 0
+        pcall(function()
+            local ctrl = SVB_Ctx.cachedModules.Controls
+            if type(ctrl) == "table" and type(ctrl.setTouchMove) == "function" then
+                ctrl.setTouchMove(Vector2.zero, Vector2.zero)
+            end
+        end)
 
         pcall(SVB_Engine.syncAllHooks, true)
         SVB.Unloaded = true
