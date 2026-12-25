@@ -139,10 +139,16 @@ local function resolveCurrentGameName()
     return nameStr
 end
 
+if not game:IsLoaded() then
+    pcall(function()
+        game.Loaded:Wait()
+    end)
+end
+
 local CURRENT_GAME_NAME = resolveCurrentGameName()
 local CURRENT_GAME_LOWER = string.lower(CURRENT_GAME_NAME)
-local CURRENT_GID = tonumber(game.GameId) or game.GameId
-local CURRENT_PID = tonumber(game.PlaceId) or game.PlaceId
+local CURRENT_GID = tonumber(tostring(game.GameId)) or tonumber(game.GameId) or game.GameId
+local CURRENT_PID = tonumber(tostring(game.PlaceId)) or tonumber(game.PlaceId) or game.PlaceId
 
 local function matchesSpec(spec)
     if not spec then return false end
@@ -157,6 +163,27 @@ local function matchesSpec(spec)
             if string.find(CURRENT_GAME_LOWER, string.lower(kw), 1, true) then
                 return true
             end
+        end
+    end
+    if spec.File == "Slap-volleyball.lua" then
+        if string.find(CURRENT_GAME_LOWER, "slap", 1, true) and string.find(CURRENT_GAME_LOWER, "volley", 1, true) then
+            return true
+        end
+        local okSig, isSvb = pcall(function()
+            local rs = game:GetService("ReplicatedStorage")
+            local sharedFolder = rs and rs:FindFirstChild("Shared")
+            local remFolder = rs and rs:FindFirstChild("Remotes")
+            if sharedFolder and remFolder
+                and (sharedFolder:FindFirstChild("BallSim") or sharedFolder:FindFirstChild("Signature"))
+                and remFolder:FindFirstChild("BallSync")
+                and (remFolder:FindFirstChild("Act") or remFolder:FindFirstChild("ActFast"))
+            then
+                return true
+            end
+            return false
+        end)
+        if okSig and isSvb then
+            return true
         end
     end
     return false

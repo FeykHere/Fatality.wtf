@@ -440,9 +440,18 @@ local function loadTarget()
 
     local src, srcErr
     task.spawn(function()
+        local fetchUrl = CONFIG.TargetUrl
+        if type(fetchUrl) == "string" and string.find(fetchUrl, "raw.githubusercontent.com", 1, true) and not string.find(fetchUrl, "?", 1, true) then
+            fetchUrl = fetchUrl .. "?t=" .. tostring(os.time())
+        end
         local ok, res = pcall(function()
-            return game:HttpGet(CONFIG.TargetUrl)
+            return game:HttpGet(fetchUrl)
         end)
+        if (not ok or type(res) ~= "string" or #res == 0) and fetchUrl ~= CONFIG.TargetUrl then
+            ok, res = pcall(function()
+                return game:HttpGet(CONFIG.TargetUrl)
+            end)
+        end
         if ok then
             src = res
         else

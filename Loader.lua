@@ -986,8 +986,8 @@ local function __CoreXYZ_RunGateway()
 		end
 	else
 		-- Main Loader Mode: resolve which supported game to launch
-		local gid = tonumber(game.GameId) or game.GameId
-		local pid = tonumber(game.PlaceId) or game.PlaceId
+		local gid = tonumber(tostring(game.GameId)) or tonumber(game.GameId) or game.GameId
+		local pid = tonumber(tostring(game.PlaceId)) or tonumber(game.PlaceId) or game.PlaceId
 		targetScriptUrl = CONFIG.SupportedGames[gid] or CONFIG.SupportedPlaces[pid]
 		if not targetScriptUrl then
 			pcall(function()
@@ -1003,7 +1003,28 @@ local function __CoreXYZ_RunGateway()
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua"
 				elseif string.find(pName, "hyper goal", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua"
-				elseif string.find(pName, "slap volleyball", 1, true) then
+				elseif string.find(pName, "slap volleyball", 1, true) or (string.find(pName, "slap", 1, true) and string.find(pName, "volley", 1, true)) then
+					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua"
+				end
+			end)
+		end
+		if not targetScriptUrl then
+			pcall(function()
+				if not game:IsLoaded() then
+					pcall(function() game.Loaded:Wait() end)
+					gid = tonumber(tostring(game.GameId)) or tonumber(game.GameId) or game.GameId
+					pid = tonumber(tostring(game.PlaceId)) or tonumber(game.PlaceId) or game.PlaceId
+					targetScriptUrl = CONFIG.SupportedGames[gid] or CONFIG.SupportedPlaces[pid]
+				end
+				if targetScriptUrl then return end
+				local rs = game:GetService("ReplicatedStorage")
+				local sharedFolder = rs and rs:FindFirstChild("Shared")
+				local remFolder = rs and rs:FindFirstChild("Remotes")
+				if sharedFolder and remFolder
+					and (sharedFolder:FindFirstChild("BallSim") or sharedFolder:FindFirstChild("Signature"))
+					and remFolder:FindFirstChild("BallSync")
+					and (remFolder:FindFirstChild("Act") or remFolder:FindFirstChild("ActFast"))
+				then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua"
 				end
 			end)
