@@ -61,6 +61,8 @@ local targetUrl = env.FatalityWtf_LoadUrl or gFallback.FatalityWtf_LoadUrl
     or "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
 local explicitMode = env.FatalityWtf_Mode or gFallback.FatalityWtf_Mode
 local explicitGameName = env.FatalityWtf_GameName or gFallback.FatalityWtf_GameName
+local explicitGameIds = env.FatalityWtf_GameIds or gFallback.FatalityWtf_GameIds
+local explicitPlaceIds = env.FatalityWtf_PlaceIds or gFallback.FatalityWtf_PlaceIds
 local cb = env.FatalityWtf_OnLoadCallback or gFallback.FatalityWtf_OnLoadCallback
 local onLoadCallback = (type(cb) == "function") and cb or nil
 local waitForCompletion = (env.FatalityWtf_WaitForCompletion == true) or (gFallback.FatalityWtf_WaitForCompletion == true)
@@ -68,6 +70,8 @@ local skipFetch = (env.FatalityWtf_SkipFetch == true) or (gFallback.FatalityWtf_
 local autoLoadMode = (env.FatalityWtf_AutoLoad == true) or (gFallback.FatalityWtf_AutoLoad == true)
 env.FatalityWtf_Mode = nil
 env.FatalityWtf_GameName = nil
+env.FatalityWtf_GameIds = nil
+env.FatalityWtf_PlaceIds = nil
 env.FatalityWtf_LoadUrl = nil
 env.FatalityWtf_OnLoadCallback = nil
 env.FatalityWtf_WaitForCompletion = nil
@@ -78,6 +82,8 @@ env.FatalityWtf_IntroResult = nil
 if gFallback ~= env then
     gFallback.FatalityWtf_Mode = nil
     gFallback.FatalityWtf_GameName = nil
+    gFallback.FatalityWtf_GameIds = nil
+    gFallback.FatalityWtf_PlaceIds = nil
     gFallback.FatalityWtf_LoadUrl = nil
     gFallback.FatalityWtf_OnLoadCallback = nil
     gFallback.FatalityWtf_WaitForCompletion = nil
@@ -152,6 +158,8 @@ local function findExpectedGameSpec()
         end
         return {
             Name = explicitGameName,
+            GameIds = (type(explicitGameIds) == "table") and explicitGameIds or nil,
+            PlaceIds = (type(explicitPlaceIds) == "table") and explicitPlaceIds or nil,
             Keywords = { explicitGameName },
         }
     end

@@ -1,3 +1,4 @@
+local function __FatalityRunLoaderBody()
 --// Fatality.wtf Loader (FlowAuth Auth + Universe ID Gate + Individual Game Guard + Black-Themed Animated White-Glow Key System UI)
 --// LOADER_V23_RTA51_CLEAN
 
@@ -16,31 +17,24 @@ local function __CoreXYZ_RunGateway()
 			[9294074907] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			[9541068758] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			-- Basketball Duels
-			[10773229738] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			[9626795484] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			-- 99 Nights in the Forest
-			[7326934954] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/99-nights-in-the-forest.lua",
+			[10773229738] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
+			[9626795484] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
 			-- Backseat Rally
 			[10769543742] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
 			[10770979864] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
 			-- Ragdoll Soccer
 			[10770730129] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			[9007358025] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
-			-- Road to Area 51
-			[10776816185] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
-			[10781499989] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
-			-- Slap Volleyball
-			[10769832216] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			-- Hyper Goal
+			[10778856433] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua",
 		},
 		SupportedPlaces = {
 			-- One Shot
 			[90568084448279] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			[104900348522567] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua",
 			-- Basketball Duels
-			[134954408729617] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			[115110570222234] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua",
-			-- 99 Nights in the Forest
-			[126509999114328] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/99-nights-in-the-forest.lua",
+			[134954408729617] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
+			[115110570222234] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua",
 			-- Backseat Rally
 			[94278659624110] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
 			[117383636642860] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua",
@@ -48,16 +42,8 @@ local function __CoreXYZ_RunGateway()
 			-- Ragdoll Soccer
 			[106931373443671] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			[109403287598520] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
-			-- Road to Area 51
-			[115862955981341] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
-			[92301287411308] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua",
-			-- Slap Volleyball
-			[129047269843989] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[81668558039987] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[126748773661371] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[98609720829776] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[75539250592215] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[95710993513746] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			-- Hyper Goal
+			[134033829554817] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua",
 		},
 		FallbackUrls = {
 			[9294074907] = "https://pastefy.app/8H3y5w4k/raw",
@@ -68,8 +54,6 @@ local function __CoreXYZ_RunGateway()
 			[9626795484] = "https://pastefy.app/spuFb3EG/raw",
 			[134954408729617] = "https://pastefy.app/spuFb3EG/raw",
 			[115110570222234] = "https://pastefy.app/spuFb3EG/raw",
-			[7326934954] = "https://pastefy.app/BaUA6Yt0/raw",
-			[126509999114328] = "https://pastefy.app/BaUA6Yt0/raw",
 			[10769543742] = "https://pastefy.app/yZLrJIIf/raw",
 			[10770979864] = "https://pastefy.app/yZLrJIIf/raw",
 			[94278659624110] = "https://pastefy.app/yZLrJIIf/raw",
@@ -79,17 +63,6 @@ local function __CoreXYZ_RunGateway()
 			[9007358025] = "https://pastefy.app/lln89Khn/raw",
 			[106931373443671] = "https://pastefy.app/lln89Khn/raw",
 			[109403287598520] = "https://pastefy.app/lln89Khn/raw",
-			[10776816185] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[10781499989] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[115862955981341] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[92301287411308] = "https://flowauth.net/v1/loaders/9cf92a841ee095c1fa672674f46d3411.lua",
-			[10769832216] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[129047269843989] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[81668558039987] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[126748773661371] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[98609720829776] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[75539250592215] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
-			[95710993513746] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
 		},
 	}
 
@@ -470,9 +443,18 @@ local function __CoreXYZ_RunGateway()
 				if type(url) ~= "string" or url == "" then
 					return nil
 				end
+				local reqUrl = url
+				if string.find(url, "raw.githubusercontent.com", 1, true) and not string.find(url, "?", 1, true) then
+					reqUrl = url .. "?t=" .. fToString(fOsTime())
+				end
 				local okGet, body = pcall(function()
-					return game:HttpGet(url)
+					return game:HttpGet(reqUrl)
 				end)
+				if (not okGet or not isValidPayload(body)) and reqUrl ~= url then
+					okGet, body = pcall(function()
+						return game:HttpGet(url)
+					end)
+				end
 				if okGet and isValidPayload(body) then
 					return body
 				end
@@ -515,6 +497,7 @@ local function __CoreXYZ_RunGateway()
 				rawset(_G, "_bsdata0", nil)
 				_bsdata0 = nil
 				envTbl.__CoreXYZ_MainLoaderVerified = true
+				envTbl.FatalityWtf_BypassIntroOnce = true
 				envTbl.__CoreXYZ_AuthAborted = false
 			end)
 			if type(activeKey) == "string" and activeKey ~= "" then
@@ -999,15 +982,6 @@ local function __CoreXYZ_RunGateway()
 		targetScriptUrl = CONFIG.SupportedGames[gid] or CONFIG.SupportedPlaces[pid]
 		if not targetScriptUrl then
 			pcall(function()
-				local rs = game:GetService("ReplicatedStorage")
-				if rs and rs:FindFirstChild("Road51") then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua"
-					return
-				end
-			end)
-		end
-		if not targetScriptUrl then
-			pcall(function()
 				local info = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
 				local pName = string.lower(tostring((info and info.Name) or game.Name or ""))
 				if string.find(pName, "ragdoll soccer", 1, true) then
@@ -1015,15 +989,11 @@ local function __CoreXYZ_RunGateway()
 				elseif string.find(pName, "backseat rally", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Backseat-rally.lua"
 				elseif string.find(pName, "basketball duels", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball-duels.lua"
+					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Basketball.Duels.lua"
 				elseif string.find(pName, "one shot", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua"
-				elseif string.find(pName, "99 nights", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/99-nights-in-the-forest.lua"
-				elseif string.find(pName, "road to area 51", 1, true) or string.find(pName, "road51", 1, true) or string.find(pName, "ra51", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Road-to-area-51.lua"
-				elseif string.find(pName, "slap volleyball", 1, true) then
-					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua"
+				elseif string.find(pName, "hyper goal", 1, true) then
+					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua"
 				end
 			end)
 		end
@@ -1089,8 +1059,18 @@ local function __CoreXYZ_RunGateway()
 	rootHolder.BorderSizePixel = 0
 	rootHolder.Parent = screenGui
 
+	local isPC = true
+	pcall(function()
+		local kb = (UserInputService.KeyboardEnabled == true)
+		local touch = (UserInputService.TouchEnabled == true)
+		if touch and not kb then
+			isPC = false
+		end
+	end)
+	local targetLoaderScale = isPC and 1.25 or 0.85
+
 	local mainScale = Instance.new("UIScale")
-	mainScale.Scale = 0.88
+	mainScale.Scale = targetLoaderScale * 0.88
 	mainScale.Parent = rootHolder
 
 	local outerGlow = Instance.new("Frame")
@@ -1740,7 +1720,7 @@ local function __CoreXYZ_RunGateway()
 		local exitTween = TweenService:Create(
 			mainScale,
 			TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.In),
-			{ Scale = 0.86 }
+			{ Scale = targetLoaderScale * 0.86 }
 		)
 		TweenService:Create(
 			rootHolder,
@@ -1880,7 +1860,7 @@ local function __CoreXYZ_RunGateway()
 		TweenService:Create(
 			mainScale,
 			TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-			{ Scale = 1 }
+			{ Scale = targetLoaderScale }
 		):Play()
 		TweenService:Create(
 			rootHolder,
@@ -1952,3 +1932,38 @@ if not isSubGatewayCall and type(envTbl.__CoreXYZ_LaunchGame) == "function" then
 	envTbl.__CoreXYZ_LaunchGame()
 end
 
+
+end
+
+local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
+if __fEnv.FatalityWtf_BypassIntroOnce or (type(_G) == "table" and _G.FatalityWtf_BypassIntroOnce) or type(__fEnv.__CoreXYZ_IndividualGameSpec) == "table" or __fEnv.__CoreXYZ_InPreInit == true then
+	__fEnv.FatalityWtf_BypassIntroOnce = nil
+	if type(_G) == "table" then _G.FatalityWtf_BypassIntroOnce = nil end
+	__FatalityRunLoaderBody()
+else
+	__fEnv.FatalityWtf_Mode = "loader"
+	__fEnv.FatalityWtf_OnLoadCallback = __FatalityRunLoaderBody
+	if type(_G) == "table" and _G ~= __fEnv then
+		_G.FatalityWtf_Mode = "loader"
+		_G.FatalityWtf_OnLoadCallback = __FatalityRunLoaderBody
+	end
+	local __introBase = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"
+	local __okI, __introFn = pcall(function()
+		local okGet, body = pcall(function()
+			return game:HttpGet(__introBase .. "?t=" .. tostring(os.time()))
+		end)
+		if not okGet or type(body) ~= "string" or #body < 100 then
+			body = game:HttpGet(__introBase)
+		end
+		return loadstring(body)
+	end)
+	if __okI and type(__introFn) == "function" then
+		local __okR, __errR = pcall(__introFn)
+		if not __okR then
+			warn("[fatality.wtf] Intro error:", __errR)
+			__FatalityRunLoaderBody()
+		end
+	else
+		__FatalityRunLoaderBody()
+	end
+end
