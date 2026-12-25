@@ -54,6 +54,20 @@ local SUPPORTED_GAME_SPECS = {
         PlaceIds = { [134033829554817] = true },
         Keywords = { "hyper goal" },
     },
+    {
+        Name = "Slap Volleyball",
+        File = "Slap-volleyball.lua",
+        GameIds = { [10769832216] = true },
+        PlaceIds = {
+            [129047269843989] = true,
+            [81668558039987] = true,
+            [126748773661371] = true,
+            [98609720829776] = true,
+            [75539250592215] = true,
+            [95710993513746] = true,
+        },
+        Keywords = { "slap volleyball" },
+    },
 }
 
 local gFallback = (type(_G) == "table") and _G or env
@@ -576,7 +590,7 @@ if INTRO_MODE == "loader" then
     end
     supportedVal = makeLabel(
         introLayer, "SupportedVal",
-        UDim2.fromOffset(24, 155), UDim2.new(1, -48, 0, 32),
+        UDim2.fromOffset(24, 155), UDim2.new(1, -48, 0, 34),
         table.concat(gameNames, "  ·  "), 10, CONFIG.Colors.Muted, Enum.TextXAlignment.Left, 16
     )
     supportedVal.TextWrapped = true

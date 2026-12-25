@@ -27,6 +27,8 @@ local function __CoreXYZ_RunGateway()
 			[9007358025] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			-- Hyper Goal
 			[10778856433] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua",
+			-- Slap Volleyball
+			[10769832216] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
 		},
 		SupportedPlaces = {
 			-- One Shot
@@ -44,6 +46,13 @@ local function __CoreXYZ_RunGateway()
 			[109403287598520] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Ragdoll-soccer.lua",
 			-- Hyper Goal
 			[134033829554817] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua",
+			-- Slap Volleyball
+			[129047269843989] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			[81668558039987] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			[126748773661371] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			[98609720829776] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			[75539250592215] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
+			[95710993513746] = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua",
 		},
 		FallbackUrls = {
 			[9294074907] = "https://pastefy.app/8H3y5w4k/raw",
@@ -994,6 +1003,8 @@ local function __CoreXYZ_RunGateway()
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/One-shot.lua"
 				elseif string.find(pName, "hyper goal", 1, true) then
 					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Hyper-goal.lua"
+				elseif string.find(pName, "slap volleyball", 1, true) then
+					targetScriptUrl = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua"
 				end
 			end)
 		end
