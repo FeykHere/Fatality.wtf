@@ -1,10 +1,11 @@
+local function __FatalityRunScriptBody()
 --[=[
-    FATALITY.WTF | SLAP VOLLEYBALL EDITION (SILENT AIM, AUTO PLAY AI & HITBOX)
+    FATALITY.WTF | SLAP VOLLEYBALL EDITION (SILENT AIM, UNSTOPPABLE AI, TRAILS, HIT FX & HITBOX)
     Theme: Pure Black & White Monochrome (With Full RGB & Theme Freedom in Settings)
     Architecture:
-      1. Zero Metatable Hooks (No __namecall, __index, hookmetamethod, or restricted C++ telemetry calls)
-      2. Classic Camera + Character Lock-In Aimbot (Single Toggle + Viewport Targeting + Smooth Lerp)
-      3. Self-Healing Object Pool ESP (Instant refresh on PlayerAdded, Death, Respawn & Limb Streaming)
+      1. Standard Fatality.wtf Boot & Auth Wrapper (Intro.wtf + FlowAuth Session Sync)
+      2. Ballistic Net-Clearing Silent Aim, Unstoppable 3-Touch Auto Play AI & Per-Action Hitbox
+      3. Custom Ball Trails, Custom Hit Effects & Hit Sounds, Trajectory + Court Grid + Live Rally HUD
       4. Isolated Closure Scope (Self-contained task.spawn closure — zero global or getgenv() pollution)
       5. Deterministic Toggle & Lifecycle Cleanup (Instant primitive hide, state restoration, and unbind)
 ]=]
@@ -38,6 +39,7 @@ local CoreGui = safeGetService("CoreGui")
 local Lighting = safeGetService("Lighting")
 local HttpService = safeGetService("HttpService")
 local TeleportService = safeGetService("TeleportService")
+local SoundService = safeGetService("SoundService")
 
 local LocalPlayer = Players.LocalPlayer
 if not LocalPlayer then
@@ -81,7 +83,7 @@ local CONFIG_INDEX_FILE = CONFIG_FOLDER .. "/ConfigIndex.json"
 local AUTO_LOAD_FILE = CONFIG_FOLDER .. "/AutoLoadConfig.txt"
 local AUTO_LOAD_TELEPORT_FILE = CONFIG_FOLDER .. "/AutoLoadTeleport.txt"
 local CHANGELOG_SEEN_FILE = FS_FOLDER .. "/SeenChangelogVersion.txt"
-local CHANGELOG_VERSION = "v1.0-SLAPVOLLEY"
+local CHANGELOG_VERSION = "v2.0-SLAPVOLLEY"
 local CHANGELOG_DATE = "Dec 25, 2026"
 local WAYPOINTS_FILE = FS_FOLDER .. "/Waypoints_" .. CURRENT_PLACE_ID .. ".json"
 
@@ -935,15 +937,16 @@ local function getResponsiveScale()
     if State.customUIScaleOverride then
         return State.customUIScaleOverride
     end
-    local cam = workspace.CurrentCamera
-    if not cam then
-        return 1
+    local kb = false
+    local touch = false
+    pcall(function()
+        kb = (UserInputService.KeyboardEnabled == true)
+        touch = (UserInputService.TouchEnabled == true)
+    end)
+    if touch and not kb then
+        return 0.85
     end
-    local vp = cam.ViewportSize
-    if vp.Y < 430 or vp.X < 680 then
-        return math.clamp(math.min(vp.X / 660, vp.Y / 430), 0.72, 0.95)
-    end
-    return 1
+    return 1.25
 end
 
 do
@@ -951,6 +954,15 @@ do
     ScreenGui.Name = "CoreXYZ_Universal"
     ScreenGui.ResetOnSpawn = false
     ScreenGui.IgnoreGuiInset = true
+    pcall(function()
+        if Enum.ScreenInsets then
+            ScreenGui.ScreenInsets = Enum.ScreenInsets.None
+        end
+        if Enum.SafeAreaCompatibility then
+            ScreenGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+        end
+        ScreenGui.ClipToDeviceSafeArea = false
+    end)
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     ScreenGui.Parent = guiParent
     UI.ScreenGui = ScreenGui
@@ -1519,11 +1531,12 @@ do
         end
     end
 
-    createChangelogGroup(1, "[+] Slap Volleyball — Offense, Defense, Hitbox & AI", Color3.fromRGB(72, 245, 148), {
-        "[+] Silent Aim (Smart/Corners/Center) & Spike Curl (Smart/Left/Right/Random)",
-        "[+] Auto Spike (Ball Height Sweet Spot 49.5y, Reaction Ms, Perfect Spike)",
-        "[+] Auto Serve, Team Combo Perfecter, No Setspot, No Lean/Dive Slowdown & No Recovery",
-        "[+] Per-Action Ball Hitbox Expander & 3-Style Auto Play AI (Aggressive/Balanced/Defensive)",
+    createChangelogGroup(1, "[+] Slap Volleyball v2.0 — Unstoppable AI, Trails, Hit FX & Physics", Color3.fromRGB(72, 245, 148), {
+        "[+] Standard Fatality.wtf Intro.wtf Boot & FlowAuth Session Sync + Instant Hub Launch",
+        "[+] Ballistic Net-Clearing Silent Aim, Shot Modes, Manual Hook & Out-of-Bounds Awareness",
+        "[+] Unstoppable Aggressive AI (3-Touch IQ, Anti-Block Feints, Apex Air-Kills & Velocity Prediction)",
+        "[+] Custom Ball Trails (6 Styles + Dual Color) & Custom Hit Effects / Hit Sounds + Rally HUD",
+        "[+] Auto Coach/Mastery, BoomSpin, Upgrade Priority, Client Spoofer & Full Unload Cleanup",
     })
 
     local function closeChangelogModal()
@@ -6217,6 +6230,7 @@ local SVB = {
     -- Offense
     SilentAim = false,
     AimMode = "Smart",
+    ShotMode = "Smart",
     SpikeCurl = "Smart",
     AutoSpike = false,
     SpikeMode = "Default",
@@ -6225,6 +6239,7 @@ local SVB = {
     PerfectSpike = false,
     PerfectChance = 100,
     AutoServe = false,
+    ServeJump = true,
     ServeType = "Smart",
     ServeAim = "Smart",
     TeamComboPerfecter = false,
@@ -6245,6 +6260,10 @@ local SVB = {
     -- Automation AI
     AutoPlay = false,
     AIStyle = "Aggressive",
+    AILetOutBallsDrop = true,
+    AIPredictiveAim = true,
+    AISpeedBoost = true,
+    AIYieldOnManual = true,
     -- Automation Match
     AutoQueue = false,
     QueueMode = "1v1",
@@ -6259,8 +6278,11 @@ local SVB = {
     SelectedEmote = "Random",
     -- Automation Game
     AutoClaimRewards = false,
+    AutoBoomSpin = false,
+    AutoCoachMastery = false,
     AutoEquipBestAura = false,
     AutoUpgrade = false,
+    UpgradePriority = "All Balanced",
     -- Automation Player
     WalkspeedEnabled = false,
     WalkspeedValue = 32,
@@ -6270,10 +6292,30 @@ local SVB = {
     FOVValue = 90,
     -- Visuals Ball & Arena
     BallESP = false,
+    BallESPColor = Color3.fromRGB(160, 235, 255),
     Ball3DTrajectory = false,
+    TrajectoryColor = Color3.fromRGB(115, 195, 255),
     BallLanding = false,
+    LandingColor = Color3.fromRGB(255, 110, 125),
+    CustomBallTrail = false,
+    BallTrailStyle = "Neon Solid",
+    BallTrailColor1 = Color3.fromRGB(105, 205, 255),
+    BallTrailColor2 = Color3.fromRGB(255, 255, 255),
+    BallTrailLifetime = 0.45,
+    BallTrailWidth = 1.0,
+    HitEffectEnabled = false,
+    HitEffectStyle = "Shockwave Ring",
+    HitEffectColor = Color3.fromRGB(255, 110, 145),
+    HitEffectPerfectAccent = true,
+    HitEffectScale = 1.15,
+    HitEffectDuration = 0.75,
+    HitSoundEnabled = false,
+    HitSoundType = "Volley Boom",
+    HitSoundVolume = 0.9,
     HitboxVisualizer = false,
     PowerUpGiftDropESP = false,
+    CourtGridESP = false,
+    RallyHUD = false,
     -- Visuals Player & Bot
     PlayerESP = false,
     BotESP = false,
@@ -6288,15 +6330,20 @@ local SVB = {
     ESPCooldown = false,
     DisableScreenShake = false,
     DisableHitstopFreeze = false,
-    -- Visuals Cosmetics
+    -- Visuals Cosmetics & Spoofer
     UnlockAllCosmetics = false,
+    SpoofStyleEnabled = false,
+    SpoofStyleValue = "Default",
+    SpoofAuraEnabled = false,
+    SpoofAuraValue = "None",
+    SpoofTitleEnabled = false,
+    SpoofTitleValue = "GRANDMASTER",
 }
 State.__SVBState = SVB
 
 local SVB_Engine = {}
-
-;(function()
-    local COURT = {
+local SVB_Ctx = {
+    COURT = {
         FloorY = 40.0,
         HalfLength = 53.5714,
         HalfWidth = 30.3571,
@@ -6313,24 +6360,43 @@ local SVB_Engine = {}
         MaxServe = 58.928,
         PowerSlap = 82.1428,
         TeamComboPerfect = 0.15,
-    }
-
-    local cachedModules = {
+    },
+    cachedModules = {
         Config = nil,
         Aim = nil,
         Moves = nil,
         BallSim = nil,
         Signature = nil,
         scannedAt = 0,
-    }
-    local cachedRemotes = {
+    },
+    cachedRemotes = {
         Act = nil,
         ActFast = nil,
         BallSync = nil,
         Ball = nil,
         scannedAt = 0,
-    }
-    local origCache = {
+    },
+    extraRemotes = {
+        Lobby = nil,
+        Duel = nil,
+        Intro = nil,
+        Store = nil,
+        BoomSpin = nil,
+        FirstPlay = nil,
+        FirstLook = nil,
+        Auras = nil,
+        Styles = nil,
+        Titles = nil,
+        Upgrades = nil,
+        StarTrain = nil,
+        Coach = nil,
+        Mastery = nil,
+        TechniqueMastery = nil,
+        ClaimReward = nil,
+        SayMessageRequest = nil,
+        scannedAt = 0,
+    },
+    origCache = {
         capturedReach = false,
         Slap = nil,
         Set = nil,
@@ -6347,25 +6413,83 @@ local SVB_Engine = {}
         DiveCooldown = nil,
         DiveAssistRange = nil,
         WalkSpeed = 26.785714285714285,
-    }
-    local liveBallState = {
+    },
+    origPlayerCaps = {
+        captured = false,
+        WalkSpeed = nil,
+        JumpPower = nil,
+        UseJumpPower = nil,
+        FOV = nil,
+        aiBoostApplied = false,
+    },
+    liveBallState = {
         part = nil,
         pos = nil,
         vel = Vector3.zero,
+        prevVel = Vector3.zero,
+        estAccel = Vector3.zero,
         prevPos = nil,
         prevTick = 0,
         lastSyncTick = 0,
         lastTouchTeam = nil,
+        lastTouchSide = nil,
         lastTouchPlayer = nil,
         lastSetBy = nil,
         lastSetAt = 0,
+        lastActionKind = "",
+        touchesOnSide = 0,
+        currentBallSide = nil,
+        lastHitPos = nil,
+        lastHitTime = 0,
         giftDropActive = false,
         giftDropPos = nil,
         bonusSpotSide = nil,
         phase = "Live",
         servingSide = nil,
-    }
-    local svbConns = {}
+    },
+    svbConns = {},
+    envRoot = (type(getgenv) == "function" and getgenv()) or _G,
+    isInternalActFire = false,
+    manualYieldUntil = 0,
+    desiredMoveTarget = nil,
+    desiredSteerMoveDir = nil,
+    lastPred = nil,
+    lastAiState = {
+        mode = "Idle",
+        target = nil,
+        inBounds = true,
+    },
+}
+SVB_Ctx.envRoot.__CoreXYZ_SVB_HookState = { Active = true }
+
+function SVB_Engine.trackConn(c)
+    if c then
+        table.insert(SVB_Ctx.svbConns, c)
+    end
+    return c
+end
+
+function SVB_Engine.safeRequireChild(parent, name)
+    if not parent then return nil end
+    local child = parent:FindFirstChild(name)
+    if not child or not child:IsA("ModuleScript") then return nil end
+    local ok, res = pcall(require, child)
+    if ok and type(res) == "table" then
+        return res
+    end
+    return nil
+end
+
+-- ============================================================================
+-- CLOSURE 1: CORE ENGINE, BALLISTICS, PHYSICS, SILENT AIM & UNSTOPPABLE AI
+-- ============================================================================
+;(function()
+    local COURT = SVB_Ctx.COURT
+    local cachedModules = SVB_Ctx.cachedModules
+    local cachedRemotes = SVB_Ctx.cachedRemotes
+    local origCache = SVB_Ctx.origCache
+    local liveBallState = SVB_Ctx.liveBallState
+
     local actionCooldowns = {
         slap = 0,
         set = 0,
@@ -6374,28 +6498,38 @@ local SVB_Engine = {}
         serve = 0,
         jump = 0,
         djump = 0,
-        reactionArmedAt = nil,
-        reactionKey = "",
+        armedAt = {},
+        lastEligibleAt = {},
     }
-    local envRoot = (type(getgenv) == "function" and getgenv()) or _G
-    envRoot.__CoreXYZ_SVB_HookState = { Active = true }
 
-    local function trackSVBConn(c)
-        if c then
-            table.insert(svbConns, c)
+    local function syncCourtConstantsFromModules()
+        local cfg = cachedModules.Config
+        if type(cfg) == "table" then
+            if type(cfg.Gravity) == "number" and cfg.Gravity > 5 then
+                COURT.Gravity = cfg.Gravity
+            elseif type(cfg.Ball) == "table" and type(cfg.Ball.Gravity) == "number" and cfg.Ball.Gravity > 5 then
+                COURT.Gravity = cfg.Ball.Gravity
+            end
+            if type(cfg.Ball) == "table" and type(cfg.Ball.Radius) == "number" and cfg.Ball.Radius > 0.5 then
+                COURT.BallRadius = cfg.Ball.Radius
+            end
+            if type(cfg.Court) == "table" then
+                COURT.FloorY = tonumber(cfg.Court.FloorY) or COURT.FloorY
+                COURT.HalfLength = tonumber(cfg.Court.HalfLength) or COURT.HalfLength
+                COURT.HalfWidth = tonumber(cfg.Court.HalfWidth) or COURT.HalfWidth
+                COURT.NetTopY = tonumber(cfg.Court.NetTopY) or COURT.NetTopY
+                COURT.NetHalfWidth = tonumber(cfg.Court.NetHalfWidth) or COURT.NetHalfWidth
+            end
         end
-        return c
-    end
-
-    local function safeRequireChild(parent, name)
-        if not parent then return nil end
-        local child = parent:FindFirstChild(name)
-        if not child or not child:IsA("ModuleScript") then return nil end
-        local ok, res = pcall(require, child)
-        if ok and type(res) == "table" then
-            return res
+        local bs = cachedModules.BallSim
+        if type(bs) == "table" then
+            if type(bs.Gravity) == "number" and bs.Gravity > 5 then
+                COURT.Gravity = bs.Gravity
+            end
+            if type(bs.FloorY) == "number" then
+                COURT.FloorY = bs.FloorY
+            end
         end
-        return nil
     end
 
     local function resolveGameModules(force)
@@ -6407,12 +6541,14 @@ local SVB_Engine = {}
         if not ReplicatedStorage then return end
         local sharedFolder = ReplicatedStorage:FindFirstChild("Shared")
         if sharedFolder then
-            if not cachedModules.Config then cachedModules.Config = safeRequireChild(sharedFolder, "Config") end
-            if not cachedModules.Aim then cachedModules.Aim = safeRequireChild(sharedFolder, "Aim") end
-            if not cachedModules.Moves then cachedModules.Moves = safeRequireChild(sharedFolder, "Moves") end
-            if not cachedModules.BallSim then cachedModules.BallSim = safeRequireChild(sharedFolder, "BallSim") end
-            if not cachedModules.Signature then cachedModules.Signature = safeRequireChild(sharedFolder, "Signature") end
+            if not cachedModules.Config then cachedModules.Config = SVB_Engine.safeRequireChild(sharedFolder, "Config") end
+            if not cachedModules.Aim then cachedModules.Aim = SVB_Engine.safeRequireChild(sharedFolder, "Aim") end
+            if not cachedModules.Moves then cachedModules.Moves = SVB_Engine.safeRequireChild(sharedFolder, "Moves") end
+            if not cachedModules.BallSim then cachedModules.BallSim = SVB_Engine.safeRequireChild(sharedFolder, "BallSim") end
+            if not cachedModules.Signature then cachedModules.Signature = SVB_Engine.safeRequireChild(sharedFolder, "Signature") end
         end
+
+        syncCourtConstantsFromModules()
 
         local cfg = cachedModules.Config
         if type(cfg) == "table" then
@@ -6420,11 +6556,7 @@ local SVB_Engine = {}
                 origCache.capturedReach = true
                 local function copyReachShape(src)
                     if type(src) ~= "table" then return nil end
-                    return {
-                        A = src.A,
-                        B = src.B,
-                        Radius = src.Radius,
-                    }
+                    return { A = src.A, B = src.B, Radius = src.Radius }
                 end
                 origCache.Slap = copyReachShape(cfg.Reach.Slap)
                 origCache.Set = copyReachShape(cfg.Reach.Set)
@@ -6438,6 +6570,7 @@ local SVB_Engine = {}
             if type(cfg.Player) == "table" and not origCache.capturedPlayer then
                 origCache.capturedPlayer = true
                 origCache.WalkSpeed = cfg.Player.WalkSpeed or origCache.WalkSpeed
+                State.defaultWalkSpeed = origCache.WalkSpeed
                 origCache.LeanWalkSpeed = cfg.Player.LeanWalkSpeed
                 origCache.TouchLeanWalkSpeed = cfg.Player.TouchLeanWalkSpeed
                 origCache.TouchLeanWalkSpeedLow = cfg.Player.TouchLeanWalkSpeedLow
@@ -6448,6 +6581,27 @@ local SVB_Engine = {}
             end
         end
     end
+
+    local function resolveTeamSideFromInstance(inst, posX)
+        local t = inst and inst:GetAttribute("Team")
+        local cfg = cachedModules.Config
+        if t and type(cfg) == "table" and type(cfg.Teams) == "table" and cfg.Teams[t] and type(cfg.Teams[t].Side) == "number" then
+            return cfg.Teams[t].Side, t
+        end
+        if type(t) == "string" then
+            local tl = string.lower(t)
+            if tl == "home" or tl == "left" or tl == "blue" or tl == "a" then
+                return -1, t
+            elseif tl == "away" or tl == "right" or tl == "red" or tl == "b" then
+                return 1, t
+            end
+        end
+        if posX then
+            return (posX < 0) and -1 or 1, t
+        end
+        return nil, t
+    end
+    SVB_Engine.resolveTeamSideFromInstance = resolveTeamSideFromInstance
 
     local function resolveGameRemotes()
         local now = os.clock()
@@ -6461,12 +6615,13 @@ local SVB_Engine = {}
         cachedRemotes.Act = remFolder:FindFirstChild("Act") or cachedRemotes.Act
         cachedRemotes.ActFast = remFolder:FindFirstChild("ActFast") or cachedRemotes.ActFast
         local ballSync = remFolder:FindFirstChild("BallSync")
-        if ballSync and ballSync ~= cachedRemotes.BallSync and ballSync:IsA("RemoteEvent") or (ballSync and ballSync:IsA("UnreliableRemoteEvent")) then
+        if ballSync and ballSync ~= cachedRemotes.BallSync and (ballSync:IsA("RemoteEvent") or ballSync:IsA("UnreliableRemoteEvent")) then
             cachedRemotes.BallSync = ballSync
             pcall(function()
-                trackSVBConn(ballSync.OnClientEvent:Connect(function(pkt)
-                    if type(pkt) ~= "table" then return end
-                    liveBallState.lastSyncTick = os.clock()
+                SVB_Engine.trackConn(ballSync.OnClientEvent:Connect(function(pkt)
+                    if type(pkt) ~= "table" or SVB.Unloaded then return end
+                    local clk = os.clock()
+                    liveBallState.lastSyncTick = clk
                     local bp = pkt.p or pkt.pos or pkt.position
                     local bv = pkt.v or pkt.vel or pkt.velocity
                     if typeof(bp) == "Vector3" then
@@ -6478,21 +6633,57 @@ local SVB_Engine = {}
                     if pkt.phase then
                         liveBallState.phase = tostring(pkt.phase)
                     end
-                    if pkt.by or pkt.ridBy then
-                        local actor = pkt.by or pkt.ridBy
+                    local actName = tostring(pkt.action or pkt.act or pkt.kind or "")
+                    if actName ~= "" then
+                        liveBallState.lastActionKind = actName
+                    end
+                    local actor = pkt.by or pkt.ridBy
+                    if actor ~= nil then
                         liveBallState.lastTouchPlayer = actor
+                        local touchSide, touchTeam = nil, nil
                         if typeof(actor) == "Instance" then
-                            liveBallState.lastTouchTeam = actor:GetAttribute("Team")
+                            local actorPosX = nil
+                            if actor:IsA("Player") and actor.Character then
+                                local aHrp = actor.Character:FindFirstChild("HumanoidRootPart")
+                                actorPosX = aHrp and aHrp.Position.X
+                            elseif actor:IsA("Model") then
+                                local aHrp = actor:FindFirstChild("HumanoidRootPart")
+                                actorPosX = aHrp and aHrp.Position.X
+                            end
+                            touchSide, touchTeam = resolveTeamSideFromInstance(actor, actorPosX or (typeof(bp) == "Vector3" and bp.X or nil))
+                        end
+                        if touchTeam ~= nil then
+                            liveBallState.lastTouchTeam = touchTeam
+                        end
+                        if touchSide ~= nil then
+                            if liveBallState.lastTouchSide ~= touchSide then
+                                liveBallState.touchesOnSide = 1
+                            else
+                                liveBallState.touchesOnSide = math.min((liveBallState.touchesOnSide or 0) + 1, 4)
+                            end
+                            liveBallState.lastTouchSide = touchSide
+                            liveBallState.currentBallSide = touchSide
                         end
                     end
-                    if pkt.action == "set" or pkt.act == "set" or pkt.kind == "set" then
-                        liveBallState.lastSetBy = pkt.by or pkt.ridBy
-                        liveBallState.lastSetAt = os.clock()
+                    if actName == "set" or actName == "bump" then
+                        if actName == "set" then
+                            liveBallState.lastSetBy = actor
+                            liveBallState.lastSetAt = clk
+                        end
+                    elseif actName == "slap" or actName == "serve" then
+                        liveBallState.lastSetBy = nil
+                        liveBallState.lastSetAt = 0
+                    end
+                    if (actName ~= "" or pkt.hit == true) and typeof(bp) == "Vector3" and SVB_Engine.triggerHitEffectAt then
+                        local isPow = (typeof(bv) == "Vector3" and bv.Magnitude >= 66) or (pkt.pt and tonumber(pkt.pt) and tonumber(pkt.pt) <= 18) or actName == "slap"
+                        SVB_Engine.triggerHitEffectAt(bp, isPow)
                     end
                 end))
             end)
         end
     end
+    SVB_Engine.resolveGameModules = resolveGameModules
+    SVB_Engine.resolveGameRemotes = resolveGameRemotes
 
     local function actionHitboxEnabled(actionName)
         for _, v in ipairs(SVB.PerActionHitbox or {}) do
@@ -6502,6 +6693,7 @@ local SVB_Engine = {}
         end
         return false
     end
+    SVB_Engine.actionHitboxEnabled = actionHitboxEnabled
 
     local function applyScaledReach(shapeTbl, origShape, scale)
         if type(shapeTbl) ~= "table" or type(origShape) ~= "table" then return end
@@ -6516,19 +6708,20 @@ local SVB_Engine = {}
         end
     end
 
-    function SVB_Engine.syncAllHooks()
-        if SVB.Unloaded then return end
+    function SVB_Engine.syncAllHooks(forceRestore)
+        if SVB.Unloaded and not forceRestore then return end
         resolveGameModules(true)
         local cfg = cachedModules.Config
         if type(cfg) ~= "table" then return end
 
-        -- Hitbox synchronization
+        local aiForceNoSlow = (SVB.AutoPlay and (SVB.AIStyle == "Aggressive")) and not forceRestore
+        local mult = (SVB.BallHitbox and not forceRestore) and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
+
         if type(cfg.Reach) == "table" and origCache.capturedReach then
-            local mult = SVB.BallHitbox and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
-            local slapScale = (SVB.BallHitbox and (actionHitboxEnabled("Slap") or actionHitboxEnabled("Block") or actionHitboxEnabled("Serve"))) and mult or 1.0
-            local setScale = (SVB.BallHitbox and actionHitboxEnabled("Set")) and mult or 1.0
-            local bumpScale = (SVB.BallHitbox and actionHitboxEnabled("Bump")) and mult or 1.0
-            local diveScale = (SVB.BallHitbox and actionHitboxEnabled("Dive")) and mult or 1.0
+            local slapScale = (SVB.BallHitbox and not forceRestore and (actionHitboxEnabled("Slap") or actionHitboxEnabled("Block") or actionHitboxEnabled("Serve"))) and mult or 1.0
+            local setScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Set")) and mult or 1.0
+            local bumpScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Bump")) and mult or 1.0
+            local diveScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Dive")) and mult or 1.0
 
             applyScaledReach(cfg.Reach.Slap, origCache.Slap, slapScale)
             applyScaledReach(cfg.Reach.Set, origCache.Set, setScale)
@@ -6546,9 +6739,8 @@ local SVB_Engine = {}
             end
         end
 
-        -- Player slowdown & recovery synchronization
         if type(cfg.Player) == "table" and origCache.capturedPlayer then
-            if SVB.NoLeanSlowdown then
+            if (SVB.NoLeanSlowdown or aiForceNoSlow) and not forceRestore then
                 local baseSpd = origCache.WalkSpeed or 26.785714285714285
                 cfg.Player.LeanWalkSpeed = baseSpd
                 cfg.Player.TouchLeanWalkSpeed = baseSpd
@@ -6559,7 +6751,7 @@ local SVB_Engine = {}
                 if origCache.TouchLeanWalkSpeedLow then cfg.Player.TouchLeanWalkSpeedLow = origCache.TouchLeanWalkSpeedLow end
             end
 
-            if SVB.NoRecovery then
+            if (SVB.NoRecovery or aiForceNoSlow) and not forceRestore then
                 cfg.Player.DiveFallOverTime = 0
                 cfg.Player.DiveSaveRecover = 0
                 cfg.Player.DiveCooldown = 0.05
@@ -6570,7 +6762,7 @@ local SVB_Engine = {}
             end
 
             if type(origCache.DiveAssistRange) == "number" then
-                local diveScale = (SVB.BallHitbox and actionHitboxEnabled("Dive")) and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
+                local diveScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Dive")) and mult or 1.0
                 cfg.Player.DiveAssistRange = origCache.DiveAssistRange * diveScale
             end
         end
@@ -6595,6 +6787,7 @@ local SVB_Engine = {}
         end
         return nil
     end
+    SVB_Engine.findBallPart = findBallPart
 
     local function readBallKinematics(now)
         local bp = findBallPart()
@@ -6604,14 +6797,54 @@ local SVB_Engine = {}
             local rawPos = bp.Position
             pos = rawPos
             local av = bp.AssemblyLinearVelocity or Vector3.zero
+            local dt = (liveBallState.prevTick > 0) and (now - liveBallState.prevTick) or 0
             if av.Magnitude > 0.25 then
                 vel = av
-            elseif (now - liveBallState.lastSyncTick) > 0.12 and liveBallState.prevPos and liveBallState.prevTick > 0 then
-                local dt = now - liveBallState.prevTick
-                if dt > 0.002 and dt < 0.2 then
-                    vel = (rawPos - liveBallState.prevPos) / dt
+            elseif (now - liveBallState.lastSyncTick) > 0.12 and liveBallState.prevPos and dt > 0.002 and dt < 0.2 then
+                vel = (rawPos - liveBallState.prevPos) / dt
+            end
+
+            -- Detect physical hit impulses (velocity jump) & estimate curve acceleration
+            if dt > 0.004 and dt < 0.15 and liveBallState.prevVel then
+                local dv = vel - liveBallState.prevVel
+                if dv.Magnitude > 18.0 and (now - liveBallState.lastHitTime) > 0.10 then
+                    liveBallState.lastHitTime = now
+                    liveBallState.lastHitPos = rawPos
+                    local hitSide = (rawPos.X < 0) and -1 or 1
+                    if liveBallState.currentBallSide ~= hitSide then
+                        liveBallState.touchesOnSide = 1
+                    elseif (now - liveBallState.lastSyncTick) > 0.08 then
+                        liveBallState.touchesOnSide = math.min((liveBallState.touchesOnSide or 0) + 1, 4)
+                    end
+                    liveBallState.currentBallSide = hitSide
+                    liveBallState.estAccel = Vector3.zero
+                    if SVB_Engine.triggerHitEffectAt then
+                        SVB_Engine.triggerHitEffectAt(rawPos, vel.Magnitude >= 66)
+                    end
+                else
+                    local expectedGrav = Vector3.new(0, -COURT.Gravity, 0)
+                    local nonGravAccel = (dv / dt) - expectedGrav
+                    if nonGravAccel.Magnitude < 95 then
+                        liveBallState.estAccel = liveBallState.estAccel:Lerp(nonGravAccel, 0.22)
+                    else
+                        liveBallState.estAccel = liveBallState.estAccel * 0.85
+                    end
                 end
             end
+
+            -- Net crossing resets touches for the receiving side
+            if liveBallState.prevPos then
+                local prevSide = (liveBallState.prevPos.X < 0) and -1 or 1
+                local curSide = (rawPos.X < 0) and -1 or 1
+                if prevSide ~= curSide and math.abs(rawPos.X) > 0.5 then
+                    liveBallState.currentBallSide = curSide
+                    liveBallState.touchesOnSide = 0
+                    liveBallState.lastSetBy = nil
+                    liveBallState.lastSetAt = 0
+                end
+            end
+
+            liveBallState.prevVel = vel
             liveBallState.prevPos = rawPos
             liveBallState.prevTick = now
             liveBallState.pos = pos
@@ -6622,15 +6855,8 @@ local SVB_Engine = {}
 
     local function getMyCourtSide(myHRP)
         local char = LocalPlayer and LocalPlayer.Character
-        local t = (char and char:GetAttribute("Team")) or (LocalPlayer and LocalPlayer:GetAttribute("Team"))
-        local cfg = cachedModules.Config
-        if t and type(cfg) == "table" and type(cfg.Teams) == "table" and cfg.Teams[t] and type(cfg.Teams[t].Side) == "number" then
-            return cfg.Teams[t].Side
-        end
-        if myHRP then
-            return (myHRP.Position.X < 0) and -1 or 1
-        end
-        return -1
+        local side, _ = resolveTeamSideFromInstance(char or LocalPlayer, myHRP and myHRP.Position.X or nil)
+        return side or -1
     end
 
     local function getTeamPlayers(mySide)
@@ -6639,18 +6865,15 @@ local SVB_Engine = {}
             local ch = p.Character
             local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
             if hrp then
-                local pSide = (hrp.Position.X < 0) and -1 or 1
-                local t = ch:GetAttribute("Team") or p:GetAttribute("Team")
-                local cfg = cachedModules.Config
-                if t and type(cfg) == "table" and type(cfg.Teams) == "table" and cfg.Teams[t] and type(cfg.Teams[t].Side) == "number" then
-                    pSide = cfg.Teams[t].Side
-                end
+                local pSide = resolveTeamSideFromInstance(ch or p, hrp.Position.X) or ((hrp.Position.X < 0) and -1 or 1)
+                local vel = hrp.AssemblyLinearVelocity or Vector3.zero
+                local entry = { player = p, char = ch, hrp = hrp, pos = hrp.Position, vel = vel }
                 if p == LocalPlayer then
                     -- skip self
                 elseif pSide == mySide then
-                    table.insert(allies, { player = p, char = ch, hrp = hrp, pos = hrp.Position })
+                    table.insert(allies, entry)
                 else
-                    table.insert(enemies, { player = p, char = ch, hrp = hrp, pos = hrp.Position })
+                    table.insert(enemies, entry)
                 end
             end
         end
@@ -6663,15 +6886,18 @@ local SVB_Engine = {}
         local p = pos
         local v = vel
         local g = COURT.Gravity
-        local dt = stepDt or 0.03
+        local dt = stepDt or 0.025
         local floorHitY = COURT.FloorY + COURT.BallRadius
         local t = 0
-        local landPos = nil
-        local landTime = nil
-        local netCrossPos = nil
-        local netCrossTime = nil
+        local landPos, landTime = nil, nil
+        local netCrossPos, netCrossTime = nil, nil
+        local willHitNet, netHitPos = false, nil
         local apexPos = pos
-        while t <= (maxTime or 2.2) do
+        local curveAccel = (liveBallState.estAccel and liveBallState.estAccel.Magnitude > 0.8)
+            and Vector3.new(math.clamp(liveBallState.estAccel.X, -22, 22), math.clamp(liveBallState.estAccel.Y, -12, 12), math.clamp(liveBallState.estAccel.Z, -32, 32))
+            or Vector3.zero
+
+        while t <= (maxTime or 2.4) do
             table.insert(samples, { t = t, p = p, v = v })
             if p.Y > apexPos.Y then
                 apexPos = p
@@ -6681,30 +6907,92 @@ local SVB_Engine = {}
                 landTime = t
                 break
             end
-            local nextP = p + v * dt + Vector3.new(0, -0.5 * g * dt * dt, 0)
-            local nextV = v + Vector3.new(0, -g * dt, 0)
+            local totalAccel = Vector3.new(0, -g, 0) + curveAccel * math.exp(-t * 0.9)
+            local nextP = p + v * dt + 0.5 * totalAccel * dt * dt
+            local nextV = v + totalAccel * dt
+
             if not netCrossPos and ((p.X < 0 and nextP.X >= 0) or (p.X > 0 and nextP.X <= 0)) then
                 local alpha = math.abs(p.X) / math.max(math.abs(nextP.X - p.X), 0.001)
-                netCrossPos = p:Lerp(nextP, alpha)
-                netCrossTime = t + dt * alpha
+                local crossPt = p:Lerp(nextP, alpha)
+                local crossT = t + dt * alpha
+                if math.abs(crossPt.Z) <= COURT.NetHalfWidth and crossPt.Y <= (COURT.NetTopY + COURT.BallRadius * 0.85) then
+                    willHitNet = true
+                    netHitPos = crossPt
+                    nextP = crossPt + Vector3.new((p.X < 0 and -0.4 or 0.4), 0, 0)
+                    nextV = Vector3.new(-nextV.X * 0.42, math.max(nextV.Y * 0.45, -18), nextV.Z * 0.72)
+                else
+                    netCrossPos = crossPt
+                    netCrossTime = crossT
+                end
             end
+
             p = nextP
             v = nextV
             t = t + dt
         end
+
+        local finalLand = landPos or p
+        local inBounds = (math.abs(finalLand.X) <= (COURT.HalfLength + COURT.BallRadius * 0.85))
+            and (math.abs(finalLand.Z) <= (COURT.HalfWidth + COURT.BallRadius * 0.85))
+        local strictOutMargin = math.max(
+            math.abs(finalLand.X) - (COURT.HalfLength + COURT.BallRadius),
+            math.abs(finalLand.Z) - (COURT.HalfWidth + COURT.BallRadius)
+        )
+
         return {
             samples = samples,
-            landPos = landPos or p,
+            landPos = finalLand,
             landTime = landTime or t,
             netCrossPos = netCrossPos,
             netCrossTime = netCrossTime,
+            willHitNet = willHitNet,
+            netHitPos = netHitPos,
             apexPos = apexPos,
+            inBounds = inBounds,
+            outMargin = strictOutMargin,
         }
     end
 
-    local function pickSafestOpenCorner(oppSide, enemies, nearNet)
-        local xDist = nearNet and 14.5 or 48.5
-        local zBand = nearNet and 27.0 or 26.8
+    -- Ballistic arc solver: guarantees shots from mid/back court clear NetTopY and drop accurately onto targetPos!
+    local function solveBallisticAimDir(fromPos, targetPos, shotSpeed, preferLob)
+        if not fromPos or not targetPos then
+            return Vector3.new(1, 0, 0)
+        end
+        local delta = targetPos - fromPos
+        local horiz = Vector3.new(delta.X, 0, delta.Z)
+        local horizDist = horiz.Magnitude
+        if horizDist < 0.4 then
+            return Vector3.new(0, -0.5, 0)
+        end
+        local spd = math.clamp(tonumber(shotSpeed) or COURT.MaxStraight, 24, 95)
+        local g = COURT.Gravity
+        local tFlight = math.clamp(horizDist / spd, 0.14, 2.2)
+        if preferLob then
+            tFlight = math.clamp(horizDist / math.max(spd * 0.72, 22), 0.35, 2.4)
+        end
+
+        local vy = (delta.Y + 0.5 * g * tFlight * tFlight) / tFlight
+
+        -- Steep downward kill allowed ONLY when very close to net & above net top
+        local isNetKill = (math.abs(fromPos.X) < 12.5) and (fromPos.Y >= (COURT.NetTopY + 1.4)) and (fromPos.X * targetPos.X < 0) and not preferLob
+        if not isNetKill and (fromPos.X * targetPos.X < 0) then
+            -- Ensure arc clears net at X = 0
+            local fracToNet = math.abs(fromPos.X) / math.max(math.abs(delta.X), 0.01)
+            local tNet = tFlight * math.clamp(fracToNet, 0.02, 0.98)
+            local yAtNet = fromPos.Y + vy * tNet - 0.5 * g * tNet * tNet
+            local minNetClearY = COURT.NetTopY + COURT.BallRadius + 1.35
+            if yAtNet < minNetClearY then
+                vy = (minNetClearY - fromPos.Y + 0.5 * g * tNet * tNet) / math.max(tNet, 0.05)
+            end
+        end
+
+        local dirVec = Vector3.new(delta.X / tFlight, vy, delta.Z / tFlight)
+        return (dirVec.Magnitude > 0.05) and dirVec.Unit or Vector3.new((targetPos.X >= 0 and 1 or -1), 0.1, 0)
+    end
+
+    local function pickSafestOpenCorner(oppSide, enemies, nearNet, predictVel)
+        local xDist = nearNet and 14.0 or 48.5
+        local zBand = nearNet and 27.2 or 26.8
         local candidates = {
             Vector3.new(oppSide * xDist, COURT.FloorY, -zBand),
             Vector3.new(oppSide * xDist, COURT.FloorY, zBand),
@@ -6716,7 +7004,8 @@ local SVB_Engine = {}
         for _, c in ipairs(candidates) do
             local minD = 9999
             for _, e in ipairs(enemies) do
-                local d = (Vector2.new(e.pos.X, e.pos.Z) - Vector2.new(c.X, c.Z)).Magnitude
+                local ePred = (predictVel and e.vel) and (e.pos + e.vel * 0.45) or e.pos
+                local d = (Vector2.new(ePred.X, ePred.Z) - Vector2.new(c.X, c.Z)).Magnitude
                 if d < minD then minD = d end
             end
             if minD > bestDist then
@@ -6727,42 +7016,66 @@ local SVB_Engine = {}
         return bestPt
     end
 
-    local function computeAimTarget(mode, oppSide, enemies, mySide)
-        -- Check active GiftDrop or BonusSpot when Smart aiming
+    local function computeAimTarget(mode, oppSide, enemies, mySide, myHRP, shotMode, predictive)
+        local sMode = shotMode or SVB.ShotMode or "Smart"
         local giftObj = workspace:FindFirstChild("GiftDropPresent") or workspace:FindFirstChild("GiftDropView")
-        if mode == "Smart" and giftObj and giftObj:IsA("BasePart") and (giftObj.Position.X * oppSide) > 2 then
-            return giftObj.Position
+        local giftPos = nil
+        if giftObj then
+            giftPos = giftObj:IsA("BasePart") and giftObj.Position or (giftObj:IsA("Model") and giftObj:GetPivot().Position)
+        end
+
+        if sMode == "Hotspot / Gift" then
+            if giftPos and (giftPos.X * oppSide) > 2 then
+                return Vector3.new(giftPos.X, COURT.FloorY, giftPos.Z)
+            end
+            return Vector3.new(oppSide * COURT.BonusSpotX, COURT.FloorY, 0)
+        elseif sMode == "Tip / Dump" then
+            return pickSafestOpenCorner(oppSide, enemies, true, predictive)
+        elseif sMode == "Cross-Court" and myHRP then
+            local crossZ = (myHRP.Position.Z >= 0) and -27.0 or 27.0
+            return Vector3.new(oppSide * 38.0, COURT.FloorY, crossZ)
+        elseif sMode == "Line Shot" and myHRP then
+            local lineZ = (myHRP.Position.Z >= 0) and 27.2 or -27.2
+            return Vector3.new(oppSide * 46.5, COURT.FloorY, lineZ)
+        elseif sMode == "Power Spike" then
+            return pickSafestOpenCorner(oppSide, enemies, false, predictive)
+        end
+
+        if (mode == "Smart" or mode == "Power Spike") and giftPos and (giftPos.X * oppSide) > 2 then
+            return Vector3.new(giftPos.X, COURT.FloorY, giftPos.Z)
         end
         if mode == "Top Corners" then
-            return pickSafestOpenCorner(oppSide, enemies, false)
+            return pickSafestOpenCorner(oppSide, enemies, false, predictive)
         elseif mode == "Bottom Corners" then
-            return pickSafestOpenCorner(oppSide, enemies, true)
+            return pickSafestOpenCorner(oppSide, enemies, true, predictive)
         elseif mode == "Center" then
             return Vector3.new(oppSide * 26.5, COURT.FloorY, 0)
         else
-            -- Smart evaluation across back corners, short sidelines, mid seams, and bonus spots
+            -- Unstoppable 9-point court grid evaluation with velocity prediction + blocker lane avoidance
             local candList = {
                 Vector3.new(oppSide * 49.0, COURT.FloorY, -27.2),
                 Vector3.new(oppSide * 49.0, COURT.FloorY, 27.2),
-                Vector3.new(oppSide * 14.0, COURT.FloorY, -27.5),
-                Vector3.new(oppSide * 14.0, COURT.FloorY, 27.5),
+                Vector3.new(oppSide * 13.5, COURT.FloorY, -27.5),
+                Vector3.new(oppSide * 13.5, COURT.FloorY, 27.5),
+                Vector3.new(oppSide * 11.5, COURT.FloorY, 0),
                 Vector3.new(oppSide * COURT.BonusSpotX, COURT.FloorY, 0),
-                Vector3.new(oppSide * 31.0, COURT.FloorY, -14.0),
-                Vector3.new(oppSide * 31.0, COURT.FloorY, 14.0),
+                Vector3.new(oppSide * 31.0, COURT.FloorY, -15.0),
+                Vector3.new(oppSide * 31.0, COURT.FloorY, 15.0),
+                Vector3.new(oppSide * 46.0, COURT.FloorY, 0),
             }
             local bestPt, bestScore = candList[1], -999
             for _, c in ipairs(candList) do
                 local minEnemyDist = 999
                 local blockerPenalty = 0
                 for _, e in ipairs(enemies) do
-                    local d = (Vector2.new(e.pos.X, e.pos.Z) - Vector2.new(c.X, c.Z)).Magnitude
+                    local ePred = (predictive and e.vel) and (e.pos + e.vel * 0.50) or e.pos
+                    local d = (Vector2.new(ePred.X, ePred.Z) - Vector2.new(c.X, c.Z)).Magnitude
                     if d < minEnemyDist then minEnemyDist = d end
-                    -- Penalize spots directly behind an airborne net blocker
-                    if math.abs(e.pos.X) < 12 and e.pos.Y > (COURT.FloorY + 4.5) and math.abs(e.pos.Z - c.Z) < 9 then
-                        blockerPenalty = blockerPenalty + 16
+                    if math.abs(e.pos.X) < 13.5 and e.pos.Y > (COURT.FloorY + 3.8) and math.abs(e.pos.Z - c.Z) < 9.5 then
+                        blockerPenalty = blockerPenalty + 20
                     end
                 end
-                local bonusBoost = (math.abs(c.X - oppSide * COURT.BonusSpotX) < 2) and 3 or 0
+                local bonusBoost = (math.abs(c.X - oppSide * COURT.BonusSpotX) < 2) and 3.5 or 0
                 local score = minEnemyDist + bonusBoost - blockerPenalty
                 if score > bestScore then
                     bestScore = score
@@ -6781,29 +7094,35 @@ local SVB_Engine = {}
         elseif curlMode == "Random" then
             return (math.random(1, 2) == 1) and -1 or 1
         else
-            -- Smart curl curves away from the nearest net blocker / defender
-            local nearestZ = targetPos and targetPos.Z or 0
+            local refZ = targetPos and targetPos.Z or (ballPos and ballPos.Z or 0)
+            local nearestBlocker, minDist = nil, 999
             for _, e in ipairs(enemies) do
-                if math.abs(e.pos.X) < 20 then
-                    return (e.pos.Z >= nearestZ) and -1 or 1
+                if math.abs(e.pos.X) < 24 then
+                    local d = math.abs(e.pos.Z - refZ)
+                    if d < minDist then
+                        minDist = d
+                        nearestBlocker = e
+                    end
                 end
             end
-            return (targetPos and targetPos.Z > 0) and -1 or 1
+            if nearestBlocker then
+                return (nearestBlocker.pos.Z >= refZ) and -1 or 1
+            end
+            return (refZ > 0) and -1 or 1
         end
     end
 
-    local function computeServeTarget(aimMode, oppSide, enemies)
+    local function computeServeTarget(aimMode, oppSide, enemies, predictive)
         if aimMode == "Ace Corners" then
-            return pickSafestOpenCorner(oppSide, enemies, false)
+            return pickSafestOpenCorner(oppSide, enemies, false, predictive)
         elseif aimMode == "Short Drop" then
-            return pickSafestOpenCorner(oppSide, enemies, true)
+            return pickSafestOpenCorner(oppSide, enemies, true, predictive)
         elseif aimMode == "Center" then
             return Vector3.new(oppSide * 27.0, COURT.FloorY, 0)
         elseif aimMode == "At Weakest Player" and #enemies > 0 then
             local targetEnemy = enemies[1]
             local maxScore = -1
             for _, e in ipairs(enemies) do
-                -- Prioritize back/off-position or lowest score player
                 local awayFromCenter = math.abs(e.pos.Z) + math.abs(math.abs(e.pos.X) - 26)
                 if awayFromCenter > maxScore then
                     maxScore = awayFromCenter
@@ -6812,11 +7131,11 @@ local SVB_Engine = {}
             end
             return Vector3.new(targetEnemy.pos.X, COURT.FloorY, targetEnemy.pos.Z)
         else
-            return computeAimTarget("Smart", oppSide, enemies, -oppSide)
+            return computeAimTarget("Smart", oppSide, enemies, -oppSide, nil, "Smart", predictive)
         end
     end
 
-    local function resolveServeArcValue(serveType, ballPos, targetPos)
+    local function resolveServeArcValue(serveType, targetPos)
         local map = {
             ["Normal"] = 0,
             ["Swerve"] = "ServeFloater",
@@ -6836,6 +7155,41 @@ local SVB_Engine = {}
         return "ServeMeteor"
     end
 
+    -- Expose Silent Aim payload solver for manual __namecall hook
+    function SVB_Engine.computeManualSilentAim(actionKind, ballPos)
+        local myChar = LocalPlayer and LocalPlayer.Character
+        local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local mySide = getMyCourtSide(myHRP)
+        local oppSide = -mySide
+        local _, enemies = getTeamPlayers(mySide)
+        local bp = ballPos or liveBallState.pos or (myHRP and (myHRP.Position + Vector3.new(0, 4, 0)))
+        if not bp then return nil end
+
+        local targetPos
+        if actionKind == "serve" then
+            targetPos = computeServeTarget(SVB.ServeAim, oppSide, enemies, true)
+        elseif actionKind == "set" or actionKind == "bump" then
+            local allies = getTeamPlayers(mySide)
+            if #allies > 0 then
+                targetPos = Vector3.new(mySide * 10.5, COURT.FloorY + 14.5, allies[1].pos.Z)
+            else
+                targetPos = computeAimTarget(SVB.AimMode, oppSide, enemies, mySide, myHRP, SVB.ShotMode, true)
+            end
+        else
+            targetPos = computeAimTarget(SVB.AimMode, oppSide, enemies, mySide, myHRP, SVB.ShotMode, true)
+        end
+
+        local preferLob = (SVB.ShotMode == "Tip / Dump") or (actionKind == "set") or (actionKind == "bump")
+        local spd = (actionKind == "serve" and COURT.MaxServe) or (preferLob and COURT.MaxUp or COURT.MaxDown)
+        local dir = solveBallisticAimDir(bp, targetPos, spd, preferLob)
+        local curl = computeCurlSign(SVB.SpikeCurl, enemies, bp, targetPos)
+        local pt = nil
+        if SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)) then
+            pt = 10
+        end
+        return dir, curl, pt
+    end
+
     local function fireActRemote(actionKind, ballPos, aimDir, curlSide, opts)
         opts = opts or {}
         local payload = {
@@ -6844,18 +7198,50 @@ local SVB_Engine = {}
             o = opts.origin or ballPos,
             at = workspace:GetServerTimeNow(),
             cs = curlSide or 0,
-            pt = opts.pt or (SVB.PerfectSpike and (math.random(1, 100) <= SVB.PerfectChance) and 15 or 75),
+            pt = opts.pt or (SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)) and 15 or 75),
             early = opts.early,
             receive = opts.receive,
             dig = opts.dig,
             late = opts.late,
             move = opts.move,
         }
-        if cachedRemotes.ActFast then
-            pcall(function() cachedRemotes.ActFast:FireServer(actionKind, payload) end)
+        if cachedModules.Signature then
+            pcall(function()
+                local sigFn = cachedModules.Signature.sign or cachedModules.Signature.make or cachedModules.Signature.get
+                if type(sigFn) == "function" then
+                    payload.sig = sigFn(actionKind, payload)
+                end
+            end)
         end
-        if cachedRemotes.Act then
-            pcall(function() cachedRemotes.Act:FireServer(actionKind, payload) end)
+
+        local useFastFirst = (actionKind == "slap" or actionKind == "set" or actionKind == "bump" or actionKind == "body")
+        local targetRemote = useFastFirst and (cachedRemotes.ActFast or cachedRemotes.Act) or (cachedRemotes.Act or cachedRemotes.ActFast)
+        if targetRemote then
+            SVB_Ctx.isInternalActFire = true
+            pcall(function()
+                targetRemote:FireServer(actionKind, payload)
+            end)
+            SVB_Ctx.isInternalActFire = false
+        end
+
+        -- Local rally & hit-FX update
+        if actionKind == "slap" or actionKind == "set" or actionKind == "bump" or actionKind == "body" or actionKind == "serve" then
+            local mySide = getMyCourtSide(LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart"))
+            if liveBallState.currentBallSide ~= mySide then
+                liveBallState.touchesOnSide = 1
+            else
+                liveBallState.touchesOnSide = math.min((liveBallState.touchesOnSide or 0) + 1, 4)
+            end
+            liveBallState.currentBallSide = mySide
+            liveBallState.lastTouchSide = mySide
+            if actionKind == "slap" or actionKind == "serve" then
+                liveBallState.lastSetBy = nil
+                liveBallState.lastSetAt = 0
+            end
+            if ballPos and SVB_Engine.triggerHitEffectAt then
+                local isPow = (payload.pt and payload.pt <= 18) or (actionKind == "slap") or (actionKind == "serve")
+                SVB_Engine.triggerHitEffectAt(ballPos, isPow)
+            end
         end
     end
 
@@ -6870,8 +7256,8 @@ local SVB_Engine = {}
         end
     end
 
-    local function stepNoRestrictions(myChar, myHum, myHRP)
-        if SVB.NoSetspot then
+    local function stepNoRestrictions(myChar, myHum, aiAggressive)
+        if SVB.NoSetspot or aiAggressive then
             if myChar:GetAttribute("SetSpot") ~= nil then
                 pcall(function() myChar:SetAttribute("SetSpot", nil) end)
             end
@@ -6879,19 +7265,92 @@ local SVB_Engine = {}
                 pcall(function() LocalPlayer:SetAttribute("SetSpot", nil) end)
             end
         end
-        if (SVB.NoLeanSlowdown or SVB.NoDiveSlowdown) and myHum then
+        if (SVB.NoLeanSlowdown or SVB.NoDiveSlowdown or aiAggressive) and myHum then
             local baseSpd = origCache.WalkSpeed or 26.785714285714285
-            if myHum.WalkSpeed > 0 and myHum.WalkSpeed < baseSpd then
+            if myHum.WalkSpeed > 0 and myHum.WalkSpeed < baseSpd and not SVB.WalkspeedEnabled then
                 myHum.WalkSpeed = baseSpd
             end
         end
-        if SVB.NoRecovery and cachedModules.Moves and type(cachedModules.Moves._release) == "function" then
+        if (SVB.NoRecovery or aiAggressive) and cachedModules.Moves and type(cachedModules.Moves._release) == "function" then
             local st = cachedModules.Moves.state
             if st == "FallOver" or st == "Rolling" then
                 pcall(cachedModules.Moves._release)
             end
         end
     end
+
+    local function passesReactionGate(gateKey, now, bypassDelay)
+        if bypassDelay then
+            actionCooldowns.armedAt[gateKey] = nil
+            return true
+        end
+        local delaySec = math.max(0, (tonumber(SVB.ReactionMs) or 0) / 1000)
+        if delaySec <= 0.005 then
+            return true
+        end
+        local lastChk = actionCooldowns.lastEligibleAt[gateKey] or 0
+        if (now - lastChk) > 0.12 or not actionCooldowns.armedAt[gateKey] then
+            actionCooldowns.armedAt[gateKey] = now
+        end
+        actionCooldowns.lastEligibleAt[gateKey] = now
+        if (now - actionCooldowns.armedAt[gateKey]) >= delaySec then
+            actionCooldowns.armedAt[gateKey] = nil
+            return true
+        end
+        return false
+    end
+
+    local function isManualMovementKeyHeld()
+        if UserInputService:GetFocusedTextBox() then return false end
+        return UserInputService:IsKeyDown(Enum.KeyCode.W)
+            or UserInputService:IsKeyDown(Enum.KeyCode.A)
+            or UserInputService:IsKeyDown(Enum.KeyCode.S)
+            or UserInputService:IsKeyDown(Enum.KeyCode.D)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Down)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Left)
+            or UserInputService:IsKeyDown(Enum.KeyCode.Right)
+    end
+
+    -- Smooth Heartbeat steering for Auto Play AI (avoids jitter & net collisions)
+    SVB_Engine.trackConn(RunService.Heartbeat:Connect(function()
+        if SVB.Unloaded or State.Unloaded or not State.isAuthorized then return end
+        local myChar = LocalPlayer and LocalPlayer.Character
+        local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+        local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        if not (myChar and myHum and myHRP) then return end
+
+        local aiActive = (SVB.AutoPlay == true)
+        local aiAggressive = aiActive and ((SVB.AIStyle or "Aggressive") == "Aggressive")
+
+        -- Apply AI speed assist only while active and restore cleanly when off
+        if aiActive and SVB.AISpeedBoost and not SVB.WalkspeedEnabled then
+            local targetAiSpd = aiAggressive and 37 or 31
+            if myHum.WalkSpeed < targetAiSpd then
+                myHum.WalkSpeed = targetAiSpd
+                SVB_Ctx.origPlayerCaps.aiBoostApplied = true
+            end
+        elseif SVB_Ctx.origPlayerCaps.aiBoostApplied and not SVB.WalkspeedEnabled then
+            SVB_Ctx.origPlayerCaps.aiBoostApplied = false
+            myHum.WalkSpeed = origCache.WalkSpeed or SVB_Ctx.origPlayerCaps.WalkSpeed or 26.785714285714285
+        end
+
+        if not aiActive or not SVB_Ctx.desiredMoveTarget then return end
+        if SVB.AIYieldOnManual and isManualMovementKeyHeld() then
+            SVB_Ctx.manualYieldUntil = os.clock() + 0.35
+            return
+        end
+        if os.clock() < (SVB_Ctx.manualYieldUntil or 0) then
+            return
+        end
+
+        local flatDelta = Vector3.new(SVB_Ctx.desiredMoveTarget.X - myHRP.Position.X, 0, SVB_Ctx.desiredMoveTarget.Z - myHRP.Position.Z)
+        if flatDelta.Magnitude > 1.0 then
+            myHum:Move(flatDelta.Unit, false)
+        else
+            myHum:Move(Vector3.zero, false)
+        end
+    end))
 
     function State.stepSVBFrame(safeDt)
         if SVB.Unloaded or State.Unloaded or not State.isAuthorized then
@@ -6903,8 +7362,12 @@ local SVB_Engine = {}
         local myChar = LocalPlayer and LocalPlayer.Character
         local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
         local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+        local aiActive = (SVB.AutoPlay == true)
+        local aiStyle = SVB.AIStyle or "Aggressive"
+        local aiAggressive = aiActive and (aiStyle == "Aggressive")
+
         if myChar and myHRP and myHum then
-            stepNoRestrictions(myChar, myHum, myHRP)
+            stepNoRestrictions(myChar, myHum, aiAggressive)
         end
 
         local now = os.clock()
@@ -6912,932 +7375,386 @@ local SVB_Engine = {}
         local mySide = getMyCourtSide(myHRP)
         local oppSide = -mySide
         local allies, enemies = getTeamPlayers(mySide)
-        local pred = ballPos and predictBallTrajectory(ballPos, ballVel, 2.0, 0.03) or nil
+        local pred = ballPos and predictBallTrajectory(ballPos, ballVel, 2.4, 0.025) or nil
+        SVB_Ctx.lastPred = pred
 
-        -- Determine reach scale from Per-Action Hitbox toggles
         local mult = SVB.BallHitbox and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
         local slapReach = 8.5 * (actionHitboxEnabled("Slap") and mult or 1.0)
         local setReach = 8.8 * (actionHitboxEnabled("Set") and mult or 1.0)
         local bumpReach = 9.0 * (actionHitboxEnabled("Bump") and mult or 1.0)
         local diveReach = 13.5 * (actionHitboxEnabled("Dive") and mult or 1.0)
         local blockReach = 10.5 * (actionHitboxEnabled("Block") and mult or 1.0)
+        local serveReach = 9.5 * (actionHitboxEnabled("Serve") and mult or 1.0)
+
+        SVB_Ctx.desiredMoveTarget = nil
 
         if myChar and myHRP and myHum and ballPos then
-        local distToBall = (ballPos - myHRP.Position).Magnitude
-        local airborne = (myHRP.Position.Y > (COURT.FloorY + 3.6))
+            local distToBall = (ballPos - myHRP.Position).Magnitude
+            local airborne = (myHRP.Position.Y > (COURT.FloorY + 3.6))
 
-        local aiActive = (SVB.AutoPlay == true)
-        local aiStyle = SVB.AIStyle or "Aggressive"
-        local wantSilentAim = SVB.SilentAim or aiActive
-        local wantAutoServe = SVB.AutoServe or aiActive
-        local wantAutoSpike = SVB.AutoSpike or aiActive
-        local wantAutoBlock = SVB.AutoBlock or (aiActive and aiStyle == "Aggressive")
-        local wantAutoSet = SVB.AutoSet or aiActive
-        local wantAutoReceive = SVB.AutoReceive or aiActive
-        local wantAutoDive = SVB.AutoDive or aiActive
-        local wantPerfectCombo = SVB.TeamComboPerfecter or (aiActive and aiStyle == "Aggressive")
-        local wantNoRecovery = SVB.NoRecovery or (aiActive and aiStyle == "Aggressive")
+            local wantSilentAim = SVB.SilentAim or aiActive
+            local wantAutoServe = SVB.AutoServe or aiActive
+            local wantAutoSpike = SVB.AutoSpike or aiActive
+            local wantAutoBlock = SVB.AutoBlock or (aiActive and (aiAggressive or aiStyle == "Balanced"))
+            local wantAutoSet = SVB.AutoSet or aiActive
+            local wantAutoReceive = SVB.AutoReceive or aiActive
+            local wantAutoDive = SVB.AutoDive or aiActive
+            local wantPerfectCombo = SVB.TeamComboPerfecter or aiAggressive
 
-        if wantNoRecovery and cachedModules.Moves and type(cachedModules.Moves._release) == "function" then
-            local st = cachedModules.Moves.state
-            if st == "FallOver" or st == "Rolling" then
-                pcall(cachedModules.Moves._release)
-            end
-        end
+            -- Out-of-bounds discipline: let opponent's guaranteed out-balls drop untouched!
+            local letDropOut = (SVB.AILetOutBallsDrop ~= false)
+                and pred
+                and (not pred.inBounds)
+                and (pred.outMargin >= 2.2)
+                and (not pred.willHitNet)
+                and ((pred.landPos.X * mySide) > 0)
+                and (liveBallState.currentBallSide ~= mySide or (liveBallState.touchesOnSide or 0) == 0)
 
-        -- 1. Silent Aim & Target Resolution
-        local effectiveAimMode = SVB.SilentAim and SVB.AimMode
-            or (aiActive and ((aiStyle == "Aggressive" and "Smart") or (aiStyle == "Balanced" and "Top Corners") or "Center") or "Smart")
-        local silentTargetPos = computeAimTarget(effectiveAimMode, oppSide, enemies, mySide)
-        if aiActive and aiStyle == "Defensive" then
-            -- Zero-risk in-bounds deep center placement
-            silentTargetPos = Vector3.new(oppSide * 28.0, COURT.FloorY, math.clamp(myHRP.Position.Z * 0.25, -14, 14))
-        end
-        local curlSide = computeCurlSign(SVB.SpikeCurl, enemies, ballPos, silentTargetPos)
-        local aimDir = (silentTargetPos - ballPos)
-        aimDir = (aimDir.Magnitude > 0.1) and aimDir.Unit or Vector3.new(oppSide, -0.25, 0)
-
-        if wantSilentAim and distToBall <= (slapReach + 4.0) and (ballPos.X * mySide) >= -3.5 then
-            rotateCharToward(myHRP, myHum, silentTargetPos)
-        end
-
-        -- 2. Auto Serve (when serving from serving line)
-        local isServingState = (myChar:GetAttribute("Serving") == true)
-            or (LocalPlayer:GetAttribute("Serving") == true)
-            or (ballVel.Magnitude < 1.2 and (ballPos - myHRP.Position).Magnitude < 9 and math.abs(myHRP.Position.X) >= (COURT.ServingLineX - 6))
-        if wantAutoServe and isServingState and (now - actionCooldowns.serve) > 0.9 then
-            actionCooldowns.serve = now
-            local effectiveServeAim = SVB.AutoServe and SVB.ServeAim or ((aiStyle == "Aggressive" and "Ace Corners") or (aiStyle == "Balanced" and "Smart") or "Center")
-            local effectiveServeType = SVB.AutoServe and SVB.ServeType or ((aiStyle == "Aggressive" and "Rocket") or "Normal")
-            local srvTarget = computeServeTarget(effectiveServeAim, oppSide, enemies)
-            local srvArc = resolveServeArcValue(effectiveServeType, ballPos, srvTarget)
-            local srvDir = (srvTarget - ballPos).Unit
-            rotateCharToward(myHRP, myHum, srvTarget)
-            if cachedRemotes.Act then
-                pcall(function() cachedRemotes.Act:FireServer("arc", srvArc) end)
-                pcall(function() cachedRemotes.Act:FireServer("serve", { d = srvDir, b = ballPos, at = workspace:GetServerTimeNow() }) end)
-            end
-            if (aiActive and aiStyle == "Aggressive") and not airborne then
-                myHum.Jump = true
-            end
-            task.delay(0.18, function()
-                if not SVB.Unloaded and (SVB.AutoServe or SVB.AutoPlay) then
-                    local bNow = findBallPart()
-                    local pNow = bNow and bNow.Position or ballPos
-                    local dNow = (srvTarget - pNow).Unit
-                    fireActRemote("slap", pNow, dNow, curlSide, { origin = myHRP.Position, pt = 12, move = srvArc })
+            -- Find best front-court ally (checked across ALL allies for 2v2/3v3)
+            local bestFrontAlly = nil
+            local bestFrontAllyX = 999
+            for _, a in ipairs(allies) do
+                local ax = math.abs(a.pos.X)
+                if ax < 23 and ax < bestFrontAllyX then
+                    bestFrontAllyX = ax
+                    bestFrontAlly = a
                 end
-            end)
-        end
-
-        -- Helper for Reaction Ms delay gate
-        local function passesReactionGate(gateKey)
-            local delaySec = math.max(0, (tonumber(SVB.ReactionMs) or 0) / 1000)
-            if delaySec <= 0.005 then
-                return true
             end
-            if actionCooldowns.reactionKey ~= gateKey then
-                actionCooldowns.reactionKey = gateKey
-                actionCooldowns.reactionArmedAt = now
-                return false
-            end
-            return (now - (actionCooldowns.reactionArmedAt or now)) >= delaySec
-        end
 
-        -- 3. Team Combo Perfecter check
-        local teamComboWindow = false
-        if wantPerfectCombo and liveBallState.lastSetBy and liveBallState.lastSetBy ~= LocalPlayer.Character then
-            if (now - (liveBallState.lastSetAt or 0)) <= 1.6 then
-                teamComboWindow = true
-            end
-        end
+            -- 1. Ballistic Aim & Blocker Detection
+            local effectiveAimMode = SVB.SilentAim and SVB.AimMode
+                or (aiAggressive and "Smart" or (aiStyle == "Balanced" and "Top Corners") or "Center")
+            local effectiveShotMode = aiAggressive and "Smart" or (SVB.ShotMode or "Smart")
+            local silentTargetPos = computeAimTarget(effectiveAimMode, oppSide, enemies, mySide, myHRP, effectiveShotMode, (SVB.AIPredictiveAim ~= false) or aiAggressive)
 
-        -- 4. Auto Spike
-        local onMySideOrNet = (ballPos.X * mySide) >= -(COURT.BallRadius + 2.0)
-        if wantAutoSpike and onMySideOrNet and not isServingState and (now - actionCooldowns.slap) > 0.34 then
-            local canTriggerSpike = (SVB.SpikeMode ~= "Jump-Only") or airborne
-            local targetHeight = tonumber(SVB.BallHeight) or 49.5
-            local heightReady = (ballPos.Y >= targetHeight - 1.5) or (ballVel.Y < 0 and ballPos.Y >= (COURT.NetTopY - 0.8))
-            -- Aggressive AI intercepts right above net; Defensive AI skips risky net spikes when teammates are front-court
-            local skipAggressiveSpike = (aiActive and not SVB.AutoSpike and aiStyle == "Defensive")
-            if not skipAggressiveSpike and canTriggerSpike and heightReady and distToBall <= slapReach then
-                if passesReactionGate("spike") then
-                    actionCooldowns.slap = now
-                    local finalDir = wantSilentAim and aimDir or myHRP.CFrame.LookVector
-                    if wantSilentAim then
-                        rotateCharToward(myHRP, myHum, silentTargetPos)
+            -- Anti-block feint for Aggressive AI: if enemy blocker is right in front of the net lane, tip/dump or sharp cross!
+            local activeBlockerNearBall = false
+            if aiAggressive or SVB.AIPredictiveAim then
+                for _, e in ipairs(enemies) do
+                    if math.abs(e.pos.X) < 13.5 and e.pos.Y > (COURT.FloorY + 4.0) and math.abs(e.pos.Z - ballPos.Z) < 8.5 then
+                        activeBlockerNearBall = true
+                        break
                     end
-                    local perfectRoll = (SVB.PerfectSpike or (aiActive and aiStyle == "Aggressive")) and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100))
-                    local timingPt = (perfectRoll or teamComboWindow) and 10 or 70
-                    fireActRemote("slap", ballPos, finalDir, curlSide, { origin = myHRP.Position, pt = timingPt, early = teamComboWindow })
                 end
-            elseif not skipAggressiveSpike and SVB.SpikeMode == "Default" and not airborne and distToBall <= (slapReach + 3.5) and ballPos.Y > (COURT.FloorY + 8.5) and math.abs(ballPos.X) < 26 and (now - actionCooldowns.jump) > 0.45 then
-                actionCooldowns.jump = now
-                myHum.Jump = true
             end
-        end
+            if aiAggressive and activeBlockerNearBall and math.abs(myHRP.Position.X) < 16 then
+                silentTargetPos = pickSafestOpenCorner(oppSide, enemies, true, true)
+            elseif aiActive and aiStyle == "Defensive" then
+                silentTargetPos = Vector3.new(oppSide * 30.0, COURT.FloorY, math.clamp(-myHRP.Position.Z * 0.35, -18, 18))
+            end
 
-        -- 5. Auto Block (when enemy is loading spike near net)
-        if wantAutoBlock and (now - actionCooldowns.slap) > 0.35 then
-            local dangerousAttacker = nil
-            for _, e in ipairs(enemies) do
-                if math.abs(e.pos.X) < 16 and (e.pos.Y > (COURT.FloorY + 4.0) or (ballPos - e.pos).Magnitude < 12) then
-                    dangerousAttacker = e
+            local curlSide = computeCurlSign(SVB.SpikeCurl, enemies, ballPos, silentTargetPos)
+            local preferLobShot = (effectiveShotMode == "Tip / Dump") or (aiAggressive and activeBlockerNearBall)
+            local aimDir = solveBallisticAimDir(ballPos, silentTargetPos, preferLobShot and COURT.MaxUp or COURT.MaxDown, preferLobShot)
+
+            if wantSilentAim and distToBall <= (slapReach + 3.0) and (ballPos.X * mySide) >= -3.5 and not letDropOut then
+                if not (aiActive and not wantAutoSpike) then
+                    rotateCharToward(myHRP, myHum, silentTargetPos)
+                end
+            end
+
+            -- 2. Auto Serve (strict serving turn check)
+            local isExplicitServe = (myChar:GetAttribute("Serving") == true) or (LocalPlayer:GetAttribute("Serving") == true)
+            local allyAtServeLine = false
+            for _, a in ipairs(allies) do
+                if (a.pos - ballPos).Magnitude < distToBall - 1.5 and math.abs(a.pos.X) >= (COURT.ServingLineX - 8) then
+                    allyAtServeLine = true
                     break
                 end
             end
-            if dangerousAttacker and math.abs(myHRP.Position.X) < 18 then
-                local blockZ = math.clamp(ballPos.Z, -COURT.NetHalfWidth + 1.5, COURT.NetHalfWidth - 1.5)
-                if math.abs(myHRP.Position.Z - blockZ) <= 8 and not airborne and (now - actionCooldowns.jump) > 0.5 then
+            local isServingState = isExplicitServe
+                or (not allyAtServeLine and liveBallState.phase == "Serve" and ballVel.Magnitude < 1.0 and distToBall <= serveReach and (myHRP.Position.X * mySide) >= (COURT.ServingLineX - 6))
+                or (not allyAtServeLine and ballVel.Magnitude < 0.7 and distToBall < 8.0 and (myHRP.Position.X * mySide) >= (COURT.ServingLineX - 5))
+
+            if wantAutoServe and isServingState and (now - actionCooldowns.serve) > 0.95 then
+                actionCooldowns.serve = now
+                local effServeAim = SVB.AutoServe and SVB.ServeAim or (aiAggressive and "Ace Corners" or (aiStyle == "Balanced" and "Smart") or "Center")
+                local effServeType = SVB.AutoServe and SVB.ServeType or (aiAggressive and "Rocket" or "Normal")
+                local srvTarget = computeServeTarget(effServeAim, oppSide, enemies, true)
+                local srvArc = resolveServeArcValue(effServeType, srvTarget)
+                local srvDir = solveBallisticAimDir(ballPos, srvTarget, COURT.MaxServe, srvArc == "ServeSky")
+                rotateCharToward(myHRP, myHum, srvTarget)
+                if cachedRemotes.Act then
+                    pcall(function() cachedRemotes.Act:FireServer("arc", srvArc) end)
+                    pcall(function() cachedRemotes.Act:FireServer("serve", { d = srvDir, b = ballPos, at = workspace:GetServerTimeNow() }) end)
+                end
+                if (SVB.ServeJump or aiAggressive) and not airborne and (effServeType == "Rocket" or effServeType == "Topspin" or effServeType == "Smart") then
+                    myHum.Jump = true
+                end
+                task.delay(0.18, function()
+                    if not SVB.Unloaded and (SVB.AutoServe or SVB.AutoPlay) then
+                        local bNow = findBallPart()
+                        local pNow = bNow and bNow.Position or ballPos
+                        local cNow = LocalPlayer and LocalPlayer.Character
+                        local hNow = cNow and cNow:FindFirstChild("HumanoidRootPart")
+                        if hNow then
+                            local dNow = solveBallisticAimDir(pNow, srvTarget, COURT.MaxServe, srvArc == "ServeSky")
+                            fireActRemote("slap", pNow, dNow, curlSide, { origin = hNow.Position, pt = 10, move = srvArc })
+                        end
+                    end
+                end)
+            end
+
+            -- 3. Valid Ally Team Combo Perfecter check
+            local teamComboWindow = false
+            if wantPerfectCombo and liveBallState.lastSetBy and (now - (liveBallState.lastSetAt or 0)) <= 1.6 then
+                local sb = liveBallState.lastSetBy
+                if sb ~= LocalPlayer and sb ~= myChar then
+                    local setSide = (typeof(sb) == "Instance") and resolveTeamSideFromInstance(sb, nil) or nil
+                    if setSide == nil or setSide == mySide then
+                        teamComboWindow = true
+                    end
+                end
+            end
+
+            -- 4. Auto Spike / 3rd-Touch Mandatory Clear
+            local touchesUsed = liveBallState.touchesOnSide or 0
+            local mustClearNow = (liveBallState.currentBallSide == mySide) and (touchesUsed >= 2)
+            local onMySideOrNet = (ballPos.X * mySide) >= -(COURT.BallRadius + 2.2)
+
+            if wantAutoSpike and onMySideOrNet and not isServingState and not letDropOut and (now - actionCooldowns.slap) > 0.30 then
+                local canTriggerSpike = (SVB.SpikeMode ~= "Jump-Only") or airborne or mustClearNow
+                local targetHeight = tonumber(SVB.BallHeight) or 49.5
+                local heightReady = (ballPos.Y >= targetHeight - 1.5)
+                    or (ballVel.Y < 0 and ballPos.Y >= (COURT.NetTopY - 0.8))
+                    or (mustClearNow and ballPos.Y >= (COURT.FloorY + 4.2))
+                local skipDefensiveSpike = (aiActive and not SVB.AutoSpike and aiStyle == "Defensive" and not mustClearNow)
+
+                if not skipDefensiveSpike and canTriggerSpike and heightReady and distToBall <= slapReach then
+                    if passesReactionGate("spike", now, aiAggressive) then
+                        actionCooldowns.slap = now
+                        local finalDir = wantSilentAim and aimDir or solveBallisticAimDir(ballPos, ballPos + myHRP.CFrame.LookVector * 30, COURT.MaxStraight, false)
+                        if wantSilentAim then
+                            rotateCharToward(myHRP, myHum, silentTargetPos)
+                        end
+                        local perfectRoll = aiAggressive or (SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)))
+                        local timingPt = (perfectRoll or teamComboWindow) and 10 or 70
+                        fireActRemote("slap", ballPos, finalDir, curlSide, { origin = myHRP.Position, pt = timingPt, early = teamComboWindow or aiAggressive })
+                    end
+                elseif not skipDefensiveSpike and SVB.SpikeMode == "Default" and not airborne and distToBall <= (slapReach + 3.8) and ballPos.Y > (COURT.FloorY + 8.5) and math.abs(ballPos.X) < 28 and (now - actionCooldowns.jump) > 0.42 then
                     actionCooldowns.jump = now
                     myHum.Jump = true
                 end
-                if airborne and distToBall <= blockReach and math.abs(ballPos.X) < 10 then
-                    actionCooldowns.slap = now
-                    local blkDir = Vector3.new(oppSide, -0.55, 0).Unit
-                    fireActRemote("slap", ballPos, blkDir, 0, { origin = myHRP.Position, pt = 20 })
+            end
+
+            -- 5. Auto Block (side-checked & lane-aligned)
+            if wantAutoBlock and (myHRP.Position.X * mySide) > 0 and (now - actionCooldowns.slap) > 0.32 then
+                local dangerousAttacker = nil
+                for _, e in ipairs(enemies) do
+                    if (e.pos.X * oppSide) > 0 and math.abs(e.pos.X) < 16 and (e.pos.Y > (COURT.FloorY + 3.8) or (ballPos - e.pos).Magnitude < 12) then
+                        dangerousAttacker = e
+                        break
+                    end
+                end
+                if dangerousAttacker and math.abs(myHRP.Position.X) < 16 then
+                    local blockZ = math.clamp(ballPos.Z * 0.65 + dangerousAttacker.pos.Z * 0.35, -COURT.NetHalfWidth + 1.5, COURT.NetHalfWidth - 1.5)
+                    if math.abs(myHRP.Position.Z - blockZ) <= 8.5 and not airborne and (now - actionCooldowns.jump) > 0.46 then
+                        actionCooldowns.jump = now
+                        myHum.Jump = true
+                    end
+                    if airborne and distToBall <= blockReach and math.abs(ballPos.X) < 10.5 then
+                        actionCooldowns.slap = now
+                        local blkTarget = pickSafestOpenCorner(oppSide, enemies, false, true)
+                        local blkDir = solveBallisticAimDir(ballPos, blkTarget, COURT.MaxDown, false)
+                        fireActRemote("slap", ballPos, blkDir, 0, { origin = myHRP.Position, pt = 14 })
+                    end
                 end
             end
-        end
 
-        -- 6. Auto Set / Auto Receive / Auto Dive (Defense)
-        local ballComingDownOnMySide = (ballPos.X * mySide) > 1.0 and ballVel.Y < 8
-        if ballComingDownOnMySide and not isServingState then
-            local allyWaitingNearNet = (#allies > 0) and (math.abs(allies[1].pos.X) < 24)
-            local bonusSpot = Vector3.new(mySide * COURT.BonusSpotX, COURT.FloorY + 14.0, 0)
-            local setGoal = allyWaitingNearNet and Vector3.new(mySide * 9.5, COURT.FloorY + 14.0, allies[1].pos.Z)
-                or ((aiStyle == "Aggressive") and Vector3.new(mySide * 10.5, COURT.FloorY + 14.5, myHRP.Position.Z) or bonusSpot)
+            -- 6. Auto Set / Auto Receive / Auto Dive (with Out-of-Bounds discipline & fixed Dive check)
+            local ballComingDownOnMySide = (ballPos.X * mySide) > 0.8 and ballVel.Y < 9.5
+            if ballComingDownOnMySide and not isServingState and not letDropOut then
+                local bonusSpot = Vector3.new(mySide * COURT.BonusSpotX, COURT.FloorY + 14.5, 0)
+                local setGoal = bestFrontAlly and Vector3.new(mySide * 9.5, COURT.FloorY + 14.5, bestFrontAlly.pos.Z)
+                    or (aiAggressive and Vector3.new(mySide * 10.0, COURT.FloorY + 14.8, math.clamp(myHRP.Position.Z * 0.6, -20, 20)) or bonusSpot)
 
-            if wantAutoSet and (now - actionCooldowns.set) > 0.42 and distToBall <= setReach and ballPos.Y >= (COURT.FloorY + 3.2) and (allyWaitingNearNet or aiStyle == "Aggressive" or SVB.AutoSet) then
-                if passesReactionGate("set") then
-                    actionCooldowns.set = now
-                    local setDir = (setGoal - ballPos).Unit
-                    fireActRemote("set", ballPos, setDir, 0, { origin = myHRP.Position, pt = 25 })
-                end
-            elseif wantAutoReceive and (now - actionCooldowns.bump) > 0.40 and distToBall <= bumpReach and ballPos.Y < (COURT.NetTopY + 1.2) then
-                if passesReactionGate("receive") then
-                    actionCooldowns.bump = now
-                    local chosenAct = "bump"
-                    local effReceive = SVB.AutoReceive and SVB.ReceiveMode or ((aiStyle == "Defensive" and "High Bump") or "Smart")
-                    if effReceive == "Quick Set" then
-                        chosenAct = "set"
-                    elseif effReceive == "Body Save" then
-                        chosenAct = "body"
-                    elseif effReceive == "Smart" then
-                        if ballPos.Y <= (COURT.FloorY + 3.4) and ballVel.Magnitude > 44 then
-                            chosenAct = "body"
-                        elseif allyWaitingNearNet then
-                            chosenAct = "set"
-                        else
+                local shouldSetInsteadOfSpike = (not mustClearNow) and (bestFrontAlly ~= nil or aiAggressive or SVB.AutoSet) and (touchesUsed < 2)
+                if wantAutoSet and shouldSetInsteadOfSpike and (now - actionCooldowns.set) > 0.40 and distToBall <= setReach and ballPos.Y >= (COURT.FloorY + 3.2) then
+                    if passesReactionGate("set", now, aiAggressive) then
+                        actionCooldowns.set = now
+                        local setDir = solveBallisticAimDir(ballPos, setGoal, COURT.MaxUp, true)
+                        fireActRemote("set", ballPos, setDir, 0, { origin = myHRP.Position, pt = 16 })
+                    end
+                elseif wantAutoReceive and (now - actionCooldowns.bump) > 0.38 and distToBall <= bumpReach and ballPos.Y < (COURT.NetTopY + 1.4) then
+                    if passesReactionGate("receive", now, aiAggressive) then
+                        actionCooldowns.bump = now
+                        local chosenAct = "bump"
+                        local effReceive = SVB.AutoReceive and SVB.ReceiveMode or ((aiStyle == "Defensive" and "High Bump") or "Smart")
+                        if mustClearNow then
                             chosenAct = "bump"
-                        end
-                    end
-                    local passGoal = (#allies > 0) and Vector3.new(mySide * 10.5, COURT.FloorY + 14.0, allies[1].pos.Z)
-                        or Vector3.new(mySide * 11.0, COURT.FloorY + 15.0, 0)
-                    if aiStyle == "Defensive" and #allies == 0 then
-                        passGoal = Vector3.new(oppSide * 26.0, COURT.FloorY + 12.0, 0)
-                    end
-                    local recDir = (passGoal - ballPos).Unit
-                    fireActRemote(chosenAct, ballPos, recDir, 0, { origin = myHRP.Position, receive = true, dig = (chosenAct == "body"), pt = 30 })
-                end
-            elseif wantAutoDive and pred and pred.landPos and (pred.landPos.X * mySide) > 2.0 and pred.landTime <= 0.44 and distToBall <= diveReach and distToBall > 5.5 and (now - actionCooldowns.dive) > 0.65 then
-                actionCooldowns.dive = now
-                local diveVec = Vector3.new(pred.landPos.X - myHRP.Position.X, 0, pred.landPos.Z - myHRP.Position.Z)
-                if diveVec.Magnitude > 0.2 then
-                    local diveDir = diveVec.Unit
-                    rotateCharToward(myHRP, myHum, pred.landPos)
-                    local isEdge = (math.abs(pred.landPos.X) > (COURT.HalfLength - 2.5)) or (math.abs(pred.landPos.Z) > (COURT.HalfWidth - 2.5))
-                    if cachedRemotes.Act then
-                        pcall(function()
-                            cachedRemotes.Act:FireServer(isEdge and "edgeDive" or "dive", diveDir)
-                        end)
-                    end
-                    myHRP.AssemblyLinearVelocity = Vector3.new(diveDir.X * 52, 8, diveDir.Z * 52)
-                end
-            end
-        end
-
-        -- 7. Automation AI Movement & Positioning (Aggressive / Balanced / Defensive)
-        if aiActive then
-            local style = aiStyle
-            local moveTarget = nil
-
-            -- Enemy windup detection (pre-rotate to probable lane)
-            local enemyThreat = nil
-            for _, e in ipairs(enemies) do
-                if math.abs(e.pos.X) < 18 and (e.pos.Y > COURT.FloorY + 3.8 or (ballPos - e.pos).Magnitude < 13) then
-                    enemyThreat = e
-                    break
-                end
-            end
-
-            local ballHeadingToMe = pred and pred.landPos and ((pred.landPos.X * mySide) >= -1.0)
-            if ballHeadingToMe and pred.landPos then
-                local clampX = math.clamp(pred.landPos.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
-                local clampZ = math.clamp(pred.landPos.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
-
-                if style == "Aggressive" then
-                    -- Intercept early above net if close enough, otherwise track landing/bonus spot
-                    local interceptPt = pred.netCrossPos or pred.landPos
-                    for _, s in ipairs(pred.samples) do
-                        if (s.p.X * mySide) >= 0 and s.p.Y >= (COURT.NetTopY - 0.5) and s.t <= 0.65 then
-                            interceptPt = s.p
-                            break
-                        end
-                    end
-                    moveTarget = Vector3.new(math.clamp(interceptPt.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5), COURT.FloorY, math.clamp(interceptPt.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5))
-                    local hDist = (Vector2.new(moveTarget.X, moveTarget.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
-                    if hDist < 7.5 and ballPos.Y > (COURT.FloorY + 7.5) and not airborne and (now - actionCooldowns.jump) > 0.4 then
-                        actionCooldowns.jump = now
-                        myHum.Jump = true
-                    elseif hDist < 6.5 and airborne and ballPos.Y > (myHRP.Position.Y + 4.0) and (now - actionCooldowns.djump) > 0.45 then
-                        actionCooldowns.djump = now
-                        if cachedRemotes.Act then
-                            pcall(function() cachedRemotes.Act:FireServer("djump") end)
-                        end
-                        myHum:ChangeState(Enum.HumanoidStateType.Jumping)
-                    end
-                elseif style == "Balanced" then
-                    -- Let closer teammate handle if teammate is right on it (teammate priority)
-                    local allyCloser = false
-                    for _, a in ipairs(allies) do
-                        local aDist = (Vector2.new(a.pos.X, a.pos.Z) - Vector2.new(clampX, clampZ)).Magnitude
-                        local mDist = (Vector2.new(myHRP.Position.X, myHRP.Position.Z) - Vector2.new(clampX, clampZ)).Magnitude
-                        if aDist + 4.5 < mDist then
-                            allyCloser = true
-                            break
-                        end
-                    end
-                    if allyCloser then
-                        moveTarget = Vector3.new(mySide * 22.0, COURT.FloorY, -clampZ * 0.35)
-                    else
-                        moveTarget = Vector3.new(clampX, COURT.FloorY, clampZ)
-                    end
-                else
-                    -- Defensive anchors deep receive zone
-                    moveTarget = Vector3.new(math.clamp(clampX, -COURT.HalfLength + 2.0, COURT.HalfLength - 2.0), COURT.FloorY, clampZ)
-                end
-            elseif enemyThreat then
-                -- Pre-rotate to highest probability spike lane
-                if style == "Aggressive" then
-                    moveTarget = Vector3.new(mySide * 6.5, COURT.FloorY, math.clamp(enemyThreat.pos.Z, -COURT.HalfWidth + 3, COURT.HalfWidth - 3))
-                    if (ballPos - enemyThreat.pos).Magnitude < 9 and not airborne and (now - actionCooldowns.jump) > 0.55 then
-                        actionCooldowns.jump = now
-                        myHum.Jump = true
-                    end
-                elseif style == "Balanced" then
-                    moveTarget = Vector3.new(mySide * 24.0, COURT.FloorY, math.clamp(-enemyThreat.pos.Z * 0.5, -20, 20))
-                else
-                    moveTarget = Vector3.new(mySide * 35.0, COURT.FloorY, math.clamp(enemyThreat.pos.Z * 0.35, -18, 18))
-                end
-            else
-                -- Default home anchor per style
-                if style == "Aggressive" then
-                    moveTarget = Vector3.new(mySide * 12.0, COURT.FloorY, 0)
-                elseif style == "Balanced" then
-                    moveTarget = Vector3.new(mySide * 24.0, COURT.FloorY, 0)
-                else
-                    moveTarget = Vector3.new(mySide * 36.0, COURT.FloorY, 0)
-                end
-            end
-
-            if moveTarget then
-                myHum:MoveTo(moveTarget)
-            end
-        end
-        end
-
-        -- 8. Run Automation Match, Game, Player, Visuals & Cosmetics Loops
-        if SVB_Engine._stepExtras then
-            pcall(SVB_Engine._stepExtras, safeDt, now, ballPos, ballVel, pred, myChar, myHRP, myHum, mySide, oppSide, allies, enemies, slapReach, setReach, bumpReach, diveReach)
-        end
-    end
-
-    -- ========================================================================
-    -- EXTENDED SYSTEMS: MATCH, GAME REWARDS, PLAYER, VISUALS ESP & COSMETICS
-    -- ========================================================================
-    local TextChatService = safeGetService("TextChatService")
-    local VirtualUser = safeGetService("VirtualUser")
-
-    local EMOTE_LIST = {
-        { id = "EmoteWave", name = "Wave" },
-        { id = "EmotePoint", name = "Point" },
-        { id = "EmoteCheer", name = "Cheer" },
-        { id = "EmoteDance", name = "Dance" },
-        { id = "EmoteShrug", name = "Shrug" },
-        { id = "EmoteSalute", name = "Salute" },
-        { id = "EmotePeace", name = "Peace Out" },
-        { id = "EmoteClap", name = "Slow Clap" },
-        { id = "EmoteSnowburst", name = "Snowburst" },
-        { id = "EmoteSnow", name = "Snow Angel" },
-        { id = "EmoteFlex", name = "Flex" },
-        { id = "EmoteLaugh", name = "Laugh It Off" },
-        { id = "EmoteDust", name = "Dust Off" },
-        { id = "EmoteDip", name = "Dip Lean" },
-        { id = "EmoteWrists", name = "Wrist Check" },
-        { id = "EmoteCount", name = "Count It Up" },
-        { id = "EmoteHop", name = "Money Hop" },
-        { id = "EmoteCrown", name = "Crown Me" },
-        { id = "EmoteKingpin", name = "Kingpin Stance" },
-        { id = "EmoteHoHo", name = "Ho Ho Ho" },
-        { id = "EmoteVice", name = "Pool Party" },
-        { id = "EmoteRankedS1", name = "Rank Reveal" },
-        { id = "EmoteRankedS2", name = "Frost Reveal" },
-    }
-    local EMOTE_NAME_TO_ID = {}
-    for _, em in ipairs(EMOTE_LIST) do
-        EMOTE_NAME_TO_ID[em.name] = em.id
-        EMOTE_NAME_TO_ID[em.id] = em.id
-    end
-
-    local CHAT_LIBRARY = {
-        ["Trash Talker"] = {
-            score = {
-                "too easy lol read that from a mile away",
-                "free point, thanks for watching the ball land",
-                "sit down, did you even swing on that?",
-                "unblockable angle, check your ankles",
-                "clipped and shipped, next rally please",
-                "you're lagging behind the play by 3 business days",
-                "painted the corner cleanly, keep chasing ghosts",
-                "light work, try diving earlier next time",
-            },
-            concede = {
-                "lucky bounce, watch this next serve",
-                "warm up point given for free, locking in now",
-                "alright cute point, don't get comfortable",
-                "lag spike saved you that time",
-            },
-            win = {
-                "gg ez, completely outclassed on the court",
-                "swept clean, queue up again if you want more",
-                "clinic is closed, thanks for the free ELO",
-                "zero sweat, see you in the rematch",
-            },
-            idle = {
-                "y'all gonna play or just spectate the net?",
-                "free court right here, step up",
-                "snoozefest rally, hit it harder",
-                "waiting on someone who can actually block",
-                "practice squad warming up out here",
-                "who taught y'all court spacing lmfao",
-            },
-        },
-        ["Good Girl"] = {
-            score = {
-                "yay nice rally!!",
-                "ooh good hustle everyone!!",
-                "whew that was so close, good game!",
-                "nice try!! almost had that save!",
-                "wow good play!!",
-                "haha that curve was crazy, wp!",
-            },
-            concede = {
-                "omg nice shot!!",
-                "wow clean spike! good point!",
-                "wp!! that placement was so good",
-                "ooo nice ace!!",
-            },
-            win = {
-                "gg!! thank you for playing with me!",
-                "gg everyone, that was super fun!!",
-                "good game!! let's rematch soon!",
-            },
-            idle = {
-                "good luck have fun everyone!!",
-                "you got this!! nice hustle!",
-                "wow this court is so fun!!",
-                "glhf!! hope we get a close rally!",
-                "nice skin btw!!",
-                "gg! good luck next point!",
-            },
-        },
-    }
-
-    local extraRemotes = {
-        Lobby = nil,
-        Duel = nil,
-        Intro = nil,
-        Store = nil,
-        BoomSpin = nil,
-        FirstPlay = nil,
-        FirstLook = nil,
-        Auras = nil,
-        Styles = nil,
-        Titles = nil,
-        Upgrades = nil,
-        StarTrain = nil,
-        Coach = nil,
-        Mastery = nil,
-        TechniqueMastery = nil,
-        ClaimReward = nil,
-        SayMessageRequest = nil,
-        scannedAt = 0,
-    }
-    local function resolveExtraRemotes()
-        local now = os.clock()
-        if (now - extraRemotes.scannedAt) < 1.5 and extraRemotes.Lobby then
-            return
-        end
-        extraRemotes.scannedAt = now
-        if not ReplicatedStorage then return end
-        local rf = ReplicatedStorage:FindFirstChild("Remotes")
-        if rf then
-            for _, rName in ipairs({ "Lobby", "Duel", "Intro", "Store", "BoomSpin", "FirstPlay", "FirstLook", "Auras", "Styles", "Titles", "Upgrades", "StarTrain", "Coach", "Mastery", "TechniqueMastery", "ClaimReward" }) do
-                extraRemotes[rName] = rf:FindFirstChild(rName) or extraRemotes[rName]
-            end
-            if not cachedRemotes.Act then
-                cachedRemotes.Act = rf:FindFirstChild("Play") or rf:FindFirstChild("Act")
-            end
-        end
-        local defChat = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
-        if defChat then
-            extraRemotes.SayMessageRequest = defChat:FindFirstChild("SayMessageRequest") or extraRemotes.SayMessageRequest
-        end
-        if rf and not extraRemotes.SayMessageRequest then
-            extraRemotes.SayMessageRequest = rf:FindFirstChild("SayMessageRequest")
-        end
-    end
-
-    local function sendChatMessage(msg)
-        if type(msg) ~= "string" or msg == "" then return end
-        local sent = false
-        pcall(function()
-            if TextChatService then
-                local channels = TextChatService:FindFirstChild("TextChannels")
-                local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:FindFirstChildWhichIsA("TextChannel"))
-                if general and type(general.SendAsync) == "function" then
-                    general:SendAsync(msg)
-                    sent = true
-                end
-            end
-        end)
-        if not sent and extraRemotes.SayMessageRequest then
-            pcall(function()
-                extraRemotes.SayMessageRequest:FireServer(msg, "All")
-            end)
-        end
-    end
-
-    -- Player Movement & FOV Restoration Caches
-    local origPlayerCaps = {
-        captured = false,
-        WalkSpeed = nil,
-        JumpPower = nil,
-        UseJumpPower = nil,
-        FOV = nil,
-    }
-    local function restorePlayerOverrides()
-        local char = LocalPlayer and LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            if origPlayerCaps.WalkSpeed then hum.WalkSpeed = origPlayerCaps.WalkSpeed end
-            if origPlayerCaps.JumpPower then hum.JumpPower = origPlayerCaps.JumpPower end
-            if origPlayerCaps.UseJumpPower ~= nil then hum.UseJumpPower = origPlayerCaps.UseJumpPower end
-        end
-        local cam = workspace and workspace.CurrentCamera
-        if cam and origPlayerCaps.FOV then
-            cam.FieldOfView = origPlayerCaps.FOV
-        end
-    end
-
-    -- Screen Shake & Hitstop Freeze Hooks (Restorable)
-    local fxHooks = {
-        installed = false,
-        camCtl = nil,
-        origShake = nil,
-        origKick = nil,
-        hypeFx = nil,
-        origHypeHitstop = nil,
-        ballView = nil,
-        origBallHitstop = nil,
-        animatorMod = nil,
-        origAnimHitstop = nil,
-    }
-    local function resolveClientModule(name)
-        local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
-        local cl = ps and ps:FindFirstChild("Client")
-        return safeRequireChild(cl, name)
-    end
-    function SVB_Engine.syncClientFxHooks()
-        if not fxHooks.camCtl then
-            fxHooks.camCtl = resolveClientModule("CameraCtl")
-            if fxHooks.camCtl and type(fxHooks.camCtl.shake) == "function" and not fxHooks.origShake then
-                fxHooks.origShake = fxHooks.camCtl.shake
-                fxHooks.origKick = fxHooks.camCtl.kick
-                fxHooks.camCtl.shake = function(...)
-                    if SVB.DisableScreenShake and not SVB.Unloaded then
-                        return
-                    end
-                    if fxHooks.origShake then return fxHooks.origShake(...) end
-                end
-                if type(fxHooks.origKick) == "function" then
-                    fxHooks.camCtl.kick = function(...)
-                        if SVB.DisableScreenShake and not SVB.Unloaded then
-                            return
-                        end
-                        return fxHooks.origKick(...)
-                    end
-                end
-            end
-        end
-        if SVB.DisableScreenShake and fxHooks.camCtl and type(fxHooks.camCtl.still) == "function" then
-            pcall(fxHooks.camCtl.still)
-        end
-
-        if not fxHooks.hypeFx then
-            fxHooks.hypeFx = resolveClientModule("HypeFx")
-            if fxHooks.hypeFx and type(fxHooks.hypeFx.hitstop) == "function" and not fxHooks.origHypeHitstop then
-                fxHooks.origHypeHitstop = fxHooks.hypeFx.hitstop
-                fxHooks.hypeFx.hitstop = function(...)
-                    if SVB.DisableHitstopFreeze and not SVB.Unloaded then return end
-                    return fxHooks.origHypeHitstop(...)
-                end
-            end
-        end
-        if not fxHooks.ballView then
-            fxHooks.ballView = resolveClientModule("BallView")
-            if fxHooks.ballView and type(fxHooks.ballView.hitstop) == "function" and not fxHooks.origBallHitstop then
-                fxHooks.origBallHitstop = fxHooks.ballView.hitstop
-                fxHooks.ballView.hitstop = function(...)
-                    if SVB.DisableHitstopFreeze and not SVB.Unloaded then return end
-                    return fxHooks.origBallHitstop(...)
-                end
-            end
-        end
-        if not fxHooks.animatorMod then
-            fxHooks.animatorMod = resolveClientModule("Animator")
-            if fxHooks.animatorMod and type(fxHooks.animatorMod.hitstop) == "function" and not fxHooks.origAnimHitstop then
-                fxHooks.origAnimHitstop = fxHooks.animatorMod.hitstop
-                fxHooks.animatorMod.hitstop = function(...)
-                    if SVB.DisableHitstopFreeze and not SVB.Unloaded then return end
-                    return fxHooks.origAnimHitstop(...)
-                end
-            end
-        end
-    end
-    local function restoreClientFxHooks()
-        if fxHooks.camCtl then
-            if fxHooks.origShake then fxHooks.camCtl.shake = fxHooks.origShake end
-            if fxHooks.origKick then fxHooks.camCtl.kick = fxHooks.origKick end
-        end
-        if fxHooks.hypeFx and fxHooks.origHypeHitstop then fxHooks.hypeFx.hitstop = fxHooks.origHypeHitstop end
-        if fxHooks.ballView and fxHooks.origBallHitstop then fxHooks.ballView.hitstop = fxHooks.origBallHitstop end
-        if fxHooks.animatorMod and fxHooks.origAnimHitstop then fxHooks.animatorMod.hitstop = fxHooks.origAnimHitstop end
-    end
-
-    -- Redeem All Codes
-    local KNOWN_CODES = { "LAUNCH", "SLAPFAM", "RANKED", "GLORY", "FREEZE", "SLAPMAS", "MERRY", "SAVEPIP" }
-    function SVB_Engine.redeemAllCodes()
-        resolveExtraRemotes()
-        local codesSeen = {}
-        local codeList = {}
-        local function addCode(c)
-            if type(c) == "string" then
-                local up = string.upper(trimStr(c))
-                if up ~= "" and not codesSeen[up] then
-                    codesSeen[up] = true
-                    table.insert(codeList, up)
-                end
-            end
-        end
-        for _, c in ipairs(KNOWN_CODES) do addCode(c) end
-        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
-        for _, modName in ipairs({ "Config", "Shop", "Codes" }) do
-            local mod = safeRequireChild(sharedFolder, modName)
-            if type(mod) == "table" and type(mod.Codes) == "table" then
-                for k, v in pairs(mod.Codes) do
-                    if type(k) == "string" then addCode(k) end
-                    if type(v) == "table" and type(v.Code) == "string" then addCode(v.Code) end
-                end
-            end
-        end
-        if extraRemotes.Store then
-            for _, c in ipairs(codeList) do
-                pcall(function()
-                    extraRemotes.Store:FireServer("redeem", { code = c })
-                end)
-            end
-            notify("Game", string.format("Attempted redeeming %d codes!", #codeList), 3)
-        else
-            notify("Game", "Store remote not ready yet.", 3)
-        end
-    end
-
-    -- Auto Equip Best Aura
-    local RARITY_RANK = { Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythic = 5, Dev = 6 }
-    local function equipBestOwnedAura(now)
-        resolveExtraRemotes()
-        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
-        local aurasMod = safeRequireChild(sharedFolder, "Auras")
-        if not aurasMod or type(aurasMod.List) ~= "table" then return end
-        local ownedMap = safeJsonDecode(LocalPlayer:GetAttribute("AuraOwned")) or {}
-        local bestId, bestScore = nil, -1
-        for _, aura in ipairs(aurasMod.List) do
-            if type(aura) == "table" and aura.Id then
-                local isOwned = SVB.UnlockAllCosmetics or (ownedMap[aura.Id] == true)
-                if isOwned then
-                    local st = type(aura.Stats) == "table" and aura.Stats or {}
-                    local score = ((tonumber(st.speed) or 0) + (tonumber(st.reach) or 0)) * 10 + (RARITY_RANK[aura.Rarity] or 1)
-                    if score > bestScore then
-                        bestScore = score
-                        bestId = aura.Id
-                    end
-                end
-            end
-        end
-        if bestId and LocalPlayer:GetAttribute("Aura") ~= bestId then
-            if extraRemotes.Auras then
-                pcall(function()
-                    extraRemotes.Auras:FireServer("equip", { id = bestId, where = "sheet" })
-                end)
-            end
-            if SVB.UnlockAllCosmetics then
-                pcall(function()
-                    LocalPlayer:SetAttribute("Aura", bestId)
-                    LocalPlayer:SetAttribute("AuraOn", true)
-                end)
-            end
-        end
-    end
-
-    -- Auto Claim All Rewards Sweeper (Lobby / Post-Match)
-    local function sweepClaimAllRewards()
-        resolveExtraRemotes()
-        if extraRemotes.BoomSpin then
-            local spins = tonumber(LocalPlayer:GetAttribute("BoomSpins")) or 0
-            if spins > 0 then
-                pcall(function() extraRemotes.BoomSpin:FireServer("spin", { n = 1 }) end)
-            end
-        end
-        if extraRemotes.FirstPlay then
-            if LocalPlayer:GetAttribute("DayOneCrate") == true then
-                pcall(function() extraRemotes.FirstPlay:FireServer("dayOne") end)
-            end
-            pcall(function() extraRemotes.FirstPlay:FireServer("tap") end)
-        end
-        if extraRemotes.FirstLook then
-            pcall(function() extraRemotes.FirstLook:FireServer("clear", {}) end)
-        end
-        if extraRemotes.Store then
-            pcall(function() extraRemotes.Store:FireServer("socialGift", {}) end)
-            pcall(function() extraRemotes.Store:FireServer("advent") end)
-            pcall(function() extraRemotes.Store:FireServer("adventMatch") end)
-            pcall(function() extraRemotes.Store:FireServer("wheel", {}) end)
-            local adventDay = tonumber(LocalPlayer:GetAttribute("AdventDay")) or 0
-            for d = 1, math.max(adventDay, 12) do
-                if d <= 25 then
-                    pcall(function() extraRemotes.Store:FireServer("xmasOpen", { n = d }) end)
-                end
-            end
-        end
-        if extraRemotes.ClaimReward then
-            pcall(function() extraRemotes.ClaimReward:FireServer("all") end)
-            pcall(function() extraRemotes.ClaimReward:FireServer("pass") end)
-        end
-        if extraRemotes.Coach then
-            pcall(function() extraRemotes.Coach:FireServer("learned", "all") end)
-        end
-        if extraRemotes.Mastery then
-            pcall(function() extraRemotes.Mastery:FireServer("hello") end)
-        end
-        -- Trigger nearby WinterLobby Stockings / Gift Crate ProximityPrompts if present
-        if Env.fireproximityprompt and workspace then
-            for _, obj in ipairs(workspace:GetDescendants()) do
-                if obj:IsA("ProximityPrompt") and obj.Enabled then
-                    local nm = string.lower(tostring((obj.Parent and obj.Parent.Name or "") .. " " .. obj.ObjectText .. " " .. obj.ActionText))
-                    if string.find(nm, "present") or string.find(nm, "stocking") or string.find(nm, "gift") or string.find(nm, "crate") or string.find(nm, "reward") then
-                        pcall(Env.fireproximityprompt, obj)
-                    end
-                end
-            end
-        end
-    end
-
-    -- ========================================================================
-    -- COSMETICS: UNLOCK ALL + PERSISTENT AUTO-SAVE/RESTORE
-    -- ========================================================================
-    local SVB_COSMETICS_FILE = CONFIG_FOLDER .. "/UnlockedCosmetics.json"
-    local SLAP_SLOTS = { "Ball", "Explosion", "Gloves", "Fire", "Serve", "HitFxServe", "HitFxSpike", "Hat", "Cape" }
-    local cosState = {
-        realDefaults = nil,
-        savedEquipped = { Loadout = {}, EmoteWheel = {}, Aura = nil, Style = nil, Title = nil },
-        hookedMetatable = false,
-        lastAppliedAt = 0,
-    }
-
-    local function loadSavedSVBCosmetics()
-        local decoded = safeJsonDecode(safeReadFile(SVB_COSMETICS_FILE))
-        if type(decoded) == "table" then
-            if type(decoded.Loadout) == "table" then
-                cosState.savedEquipped.Loadout = decoded.Loadout
-            end
-            if type(decoded.EmoteWheel) == "table" then
-                cosState.savedEquipped.EmoteWheel = decoded.EmoteWheel
-            end
-            if type(decoded.Aura) == "string" then cosState.savedEquipped.Aura = decoded.Aura end
-            if type(decoded.Style) == "string" then cosState.savedEquipped.Style = decoded.Style end
-            if type(decoded.Title) == "string" then cosState.savedEquipped.Title = decoded.Title end
-        end
-    end
-    local function saveSVBCosmetics()
-        local enc, ok = safeJsonEncode(cosState.savedEquipped)
-        if ok and enc and enc ~= "{}" then
-            safeWriteFile(SVB_COSMETICS_FILE, enc)
-        end
-    end
-    loadSavedSVBCosmetics()
-
-    local function captureRealSVBDefaults(force)
-        if cosState.realDefaults ~= nil and not force then return end
-        if not LocalPlayer then return end
-        cosState.realDefaults = {
-            Owned = LocalPlayer:GetAttribute("Owned"),
-            Loadout = LocalPlayer:GetAttribute("Loadout"),
-            EmoteWheel = LocalPlayer:GetAttribute("EmoteWheel"),
-            Gloves = LocalPlayer:GetAttribute("Gloves"),
-            Styles = LocalPlayer:GetAttribute("Styles"),
-            Style = LocalPlayer:GetAttribute("Style"),
-            StyleOn = LocalPlayer:GetAttribute("StyleOn"),
-            AuraOwned = LocalPlayer:GetAttribute("AuraOwned"),
-            Aura = LocalPlayer:GetAttribute("Aura"),
-            AuraOn = LocalPlayer:GetAttribute("AuraOn"),
-            Title = LocalPlayer:GetAttribute("Title"),
-            TitlesAll = LocalPlayer:GetAttribute("TitlesAll"),
-        }
-    end
-
-    local function ensureCosmeticNamecallHook()
-        if cosState.hookedMetatable then return end
-        local okHook = pcall(function()
-            local hookMeta = rawget(_G, "hookmetamethod") or (type(getgenv) == "function" and getgenv().hookmetamethod) or hookmetamethod
-            if type(hookMeta) ~= "function" then return end
-            cosState.hookedMetatable = true
-            local oldNamecall
-            oldNamecall = hookMeta(game, "__namecall", function(self, ...)
-                local method = type(getnamecallmethod) == "function" and getnamecallmethod() or ""
-                if (method == "FireServer" or method == "fireServer") and type(envRoot.__CoreXYZ_SVB_HookState) == "table" and envRoot.__CoreXYZ_SVB_HookState.Active and SVB.UnlockAllCosmetics and not SVB.Unloaded then
-                    local rName = typeof(self) == "Instance" and self.Name or ""
-                    local args = { ... }
-                    local action = args[1]
-                    local payload = args[2]
-                    if rName == "Store" and action == "equip" and type(payload) == "table" and payload.id then
-                        local slot = tostring(payload.slot or "")
-                        local id = tostring(payload.id)
-                        if slot == "Emote" then
-                            local idx = tonumber(payload.wheelSlot) or tonumber(payload.i) or 1
-                            cosState.savedEquipped.EmoteWheel = cosState.savedEquipped.EmoteWheel or {}
-                            cosState.savedEquipped.EmoteWheel[idx] = id
-                            local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
-                            if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
-                        elseif slot ~= "" then
-                            cosState.savedEquipped.Loadout = cosState.savedEquipped.Loadout or {}
-                            cosState.savedEquipped.Loadout[slot] = id
-                            local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
-                            curLoadout[slot] = id
-                            local encL, okL = safeJsonEncode(curLoadout)
-                            if okL then pcall(function() LocalPlayer:SetAttribute("Loadout", encL) end) end
-                            if slot == "Gloves" then
-                                pcall(function() LocalPlayer:SetAttribute("Gloves", id) end)
+                        elseif effReceive == "Quick Set" then
+                            chosenAct = "set"
+                        elseif effReceive == "Body Save" then
+                            chosenAct = "body"
+                        elseif effReceive == "Smart" then
+                            if ballPos.Y <= (COURT.FloorY + 3.5) and ballVel.Magnitude > 42 then
+                                chosenAct = "body"
+                            elseif bestFrontAlly and touchesUsed < 2 then
+                                chosenAct = "set"
+                            else
+                                chosenAct = "bump"
                             end
                         end
-                        saveSVBCosmetics()
-                    elseif rName == "Auras" and action == "equip" and type(payload) == "table" and payload.id then
-                        cosState.savedEquipped.Aura = tostring(payload.id)
-                        saveSVBCosmetics()
-                        pcall(function()
-                            LocalPlayer:SetAttribute("Aura", tostring(payload.id))
-                            LocalPlayer:SetAttribute("AuraOn", true)
-                        end)
-                    elseif rName == "Styles" and action == "equip" and type(payload) == "table" and payload.id then
-                        cosState.savedEquipped.Style = tostring(payload.id)
-                        saveSVBCosmetics()
-                        pcall(function()
-                            LocalPlayer:SetAttribute("Style", tostring(payload.id))
-                            LocalPlayer:SetAttribute("StyleOn", true)
-                        end)
-                    elseif rName == "Titles" and action == "wear" then
-                        local tId = type(payload) == "table" and payload.id or payload
-                        if type(tId) == "string" then
-                            cosState.savedEquipped.Title = tId
-                            saveSVBCosmetics()
-                            pcall(function() LocalPlayer:SetAttribute("Title", tId) end)
+
+                        local passGoal
+                        if mustClearNow then
+                            passGoal = silentTargetPos
+                        elseif bestFrontAlly then
+                            passGoal = Vector3.new(mySide * 10.5, COURT.FloorY + 14.5, bestFrontAlly.pos.Z)
+                        elseif aiStyle == "Defensive" then
+                            passGoal = Vector3.new(oppSide * 28.0, COURT.FloorY, 0)
+                        else
+                            passGoal = Vector3.new(mySide * COURT.BonusSpotX, COURT.FloorY + 15.0, 0)
+                        end
+                        local recDir = solveBallisticAimDir(ballPos, passGoal, mustClearNow and COURT.MaxStraight or COURT.MaxUp, true)
+                        fireActRemote(chosenAct, ballPos, recDir, 0, { origin = myHRP.Position, receive = true, dig = (chosenAct == "body"), pt = 18 })
+                    end
+                elseif wantAutoDive and pred and pred.landPos and pred.inBounds and (pred.landPos.X * mySide) > 2.2 and pred.landTime <= 0.46 and (now - actionCooldowns.dive) > 0.60 then
+                    local horizLandDist = (Vector2.new(pred.landPos.X, pred.landPos.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
+                    local mvState = cachedModules.Moves and cachedModules.Moves.state
+                    local canDiveNow = (not airborne) and mvState ~= "Dive" and mvState ~= "FallOver"
+                    if canDiveNow and horizLandDist <= diveReach and horizLandDist > 4.2 then
+                        actionCooldowns.dive = now
+                        local diveVec = Vector3.new(pred.landPos.X - myHRP.Position.X, 0, pred.landPos.Z - myHRP.Position.Z)
+                        if diveVec.Magnitude > 0.2 then
+                            local diveDir = diveVec.Unit
+                            rotateCharToward(myHRP, myHum, pred.landPos)
+                            local isEdge = (math.abs(pred.landPos.X) > (COURT.HalfLength - 2.5)) or (math.abs(pred.landPos.Z) > (COURT.HalfWidth - 2.5))
+                            if cachedRemotes.Act then
+                                pcall(function()
+                                    cachedRemotes.Act:FireServer(isEdge and "edgeDive" or "dive", diveDir)
+                                end)
+                            end
+                            local diveSpd = math.clamp(horizLandDist / math.max(pred.landTime, 0.16), 34, 54)
+                            myHRP.AssemblyLinearVelocity = Vector3.new(diveDir.X * diveSpd, 7.5, diveDir.Z * diveSpd)
                         end
                     end
                 end
-                return oldNamecall(self, ...)
-            end)
-        end)
-        return okHook
-    end
+            end
 
-    function SVB_Engine.syncUnlockAllCosmetics()
-        if not LocalPlayer then return end
-        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
-        if SVB.UnlockAllCosmetics then
-            captureRealSVBDefaults(false)
-            ensureCosmeticNamecallHook()
-            loadSavedSVBCosmetics()
+            -- 7. Unstoppable Auto Play AI Movement & Positioning
+            if aiActive then
+                local moveTarget = nil
+                local minNetX = 2.8
 
-            -- 1. All Cosmetics Items (Explosion, Serve, HitFxServe, HitFxSpike, Ball, Gloves, Fire, Emote, Cape, Hat)
-            local cosMod = safeRequireChild(sharedFolder, "Cosmetics")
-            if cosMod and type(cosMod.Items) == "table" then
-                local allIds = {}
-                for itemId, _ in pairs(cosMod.Items) do
-                    if type(itemId) == "string" then
-                        table.insert(allIds, itemId)
+                local enemyThreat = nil
+                for _, e in ipairs(enemies) do
+                    if (e.pos.X * oppSide) > 0 and math.abs(e.pos.X) < 18 and (e.pos.Y > COURT.FloorY + 3.6 or (ballPos - e.pos).Magnitude < 14) then
+                        enemyThreat = e
+                        break
                     end
                 end
-                local encOwned, okOwned = safeJsonEncode(allIds)
-                if okOwned then
-                    pcall(function() LocalPlayer:SetAttribute("Owned", encOwned) end)
-                end
-            end
 
-            -- 2. All Styles
-            local stylesMod = safeRequireChild(sharedFolder, "Styles")
-            if stylesMod and type(stylesMod.List) == "table" then
-                local styleIds = {}
-                for _, s in ipairs(stylesMod.List) do
-                    if type(s) == "table" and s.Id then
-                        table.insert(styleIds, s.Id)
+                local ballHeadingToMe = pred and pred.landPos and ((pred.landPos.X * mySide) >= -0.5)
+                if letDropOut then
+                    -- Back off safely so opponent's out-ball drops untouched
+                    moveTarget = Vector3.new(mySide * 24.0, COURT.FloorY, 0)
+                    SVB_Ctx.lastAiState.mode = "Out-Ball Drop"
+                elseif ballHeadingToMe and pred.landPos then
+                    local clampX = math.clamp(pred.landPos.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
+                    local clampZ = math.clamp(pred.landPos.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
+                    if (clampX * mySide) < minNetX then
+                        clampX = mySide * minNetX
                     end
-                end
-                local encStyles, okStyles = safeJsonEncode(styleIds)
-                if okStyles then
-                    pcall(function()
-                        LocalPlayer:SetAttribute("Styles", encStyles)
-                        LocalPlayer:SetAttribute("StyleOn", true)
-                    end)
-                end
-            end
 
-            -- 3. All Auras (dictionary map)
-            local aurasMod = safeRequireChild(sharedFolder, "Auras")
-            if aurasMod and type(aurasMod.List) == "table" then
-                local auraDict = {}
-                for _, a in ipairs(aurasMod.List) do
-                    if type(a) == "table" and a.Id then
-                        auraDict[a.Id] = true
+                    if aiAggressive then
+                        -- Find earliest reachable intercept point above net for apex air-kill
+                        local interceptPt = pred.netCrossPos or pred.landPos
+                        local playerSpd = math.max(myHum.WalkSpeed, 30)
+                        for _, s in ipairs(pred.samples) do
+                            if (s.p.X * mySide) >= minNetX and s.p.Y >= (COURT.NetTopY - 0.5) and s.t <= 0.85 then
+                                local reqDist = (Vector2.new(s.p.X, s.p.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
+                                if reqDist <= (playerSpd * math.max(s.t, 0.12) + 4.5) then
+                                    interceptPt = s.p
+                                    break
+                                end
+                            end
+                        end
+                        local tx = math.clamp(interceptPt.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
+                        if (tx * mySide) < minNetX then tx = mySide * minNetX end
+                        local tz = math.clamp(interceptPt.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
+                        moveTarget = Vector3.new(tx, COURT.FloorY, tz)
+                        SVB_Ctx.lastAiState.mode = "Aggressive Intercept"
+
+                        local hDist = (Vector2.new(tx, tz) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
+                        if hDist < 8.5 and ballPos.Y > (COURT.FloorY + 7.2) and not airborne and (now - actionCooldowns.jump) > 0.36 then
+                            actionCooldowns.jump = now
+                            myHum.Jump = true
+                        elseif hDist < 7.2 and airborne and ballPos.Y > (myHRP.Position.Y + 3.8) and (now - actionCooldowns.djump) > 0.42 then
+                            actionCooldowns.djump = now
+                            if cachedRemotes.Act then
+                                pcall(function() cachedRemotes.Act:FireServer("djump") end)
+                            end
+                            myHum:ChangeState(Enum.HumanoidStateType.Jumping)
+                        end
+                    elseif aiStyle == "Balanced" then
+                        local allyCloser = false
+                        local mDist = (Vector2.new(myHRP.Position.X, myHRP.Position.Z) - Vector2.new(clampX, clampZ)).Magnitude
+                        for _, a in ipairs(allies) do
+                            local aDist = (Vector2.new(a.pos.X, a.pos.Z) - Vector2.new(clampX, clampZ)).Magnitude
+                            if aDist + 4.5 < mDist then
+                                allyCloser = true
+                                break
+                            end
+                        end
+                        if allyCloser then
+                            if touchesUsed == 0 then
+                                moveTarget = Vector3.new(mySide * 11.5, COURT.FloorY, math.clamp(-clampZ * 0.45, -18, 18))
+                            else
+                                moveTarget = Vector3.new(mySide * 22.0, COURT.FloorY, math.clamp(-clampZ * 0.35, -18, 18))
+                            end
+                            SVB_Ctx.lastAiState.mode = "Team Support"
+                        else
+                            moveTarget = Vector3.new(clampX, COURT.FloorY, clampZ)
+                            SVB_Ctx.lastAiState.mode = "Balanced Save"
+                        end
+                    else
+                        moveTarget = Vector3.new(clampX, COURT.FloorY, clampZ)
+                        SVB_Ctx.lastAiState.mode = "Defensive Receive"
                     end
+                elseif enemyThreat then
+                    if aiAggressive then
+                        moveTarget = Vector3.new(mySide * 5.8, COURT.FloorY, math.clamp(enemyThreat.pos.Z, -COURT.HalfWidth + 3, COURT.HalfWidth - 3))
+                        SVB_Ctx.lastAiState.mode = "Net Block Shadow"
+                        if (ballPos - enemyThreat.pos).Magnitude < 10 and enemyThreat.pos.Y > (COURT.FloorY + 3.5) and not airborne and (now - actionCooldowns.jump) > 0.48 then
+                            actionCooldowns.jump = now
+                            myHum.Jump = true
+                        end
+                    elseif aiStyle == "Balanced" then
+                        moveTarget = Vector3.new(mySide * 23.0, COURT.FloorY, math.clamp(-enemyThreat.pos.Z * 0.45, -20, 20))
+                        SVB_Ctx.lastAiState.mode = "Mid Guard"
+                    else
+                        moveTarget = Vector3.new(mySide * 35.0, COURT.FloorY, math.clamp(enemyThreat.pos.Z * 0.35, -18, 18))
+                        SVB_Ctx.lastAiState.mode = "Deep Guard"
+                    end
+                else
+                    local anchorX = aiAggressive and 11.5 or (aiStyle == "Balanced" and 24.0 or 35.0)
+                    moveTarget = Vector3.new(mySide * anchorX, COURT.FloorY, 0)
+                    SVB_Ctx.lastAiState.mode = "Ready Anchor"
                 end
-                local encAuras, okAuras = safeJsonEncode(auraDict)
-                if okAuras then
-                    pcall(function()
-                        LocalPlayer:SetAttribute("AuraOwned", encAuras)
-                        LocalPlayer:SetAttribute("AuraOn", true)
-                    end)
-                end
-            end
 
-            -- 4. Unlock All Titles
-            pcall(function() LocalPlayer:SetAttribute("TitlesAll", true) end)
-
-            -- 5. Apply Auto-Saved Equipped Loadout / EmoteWheel / Aura / Style / Title
-            local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
-            local changedLoadout = false
-            for _, slot in ipairs(SLAP_SLOTS) do
-                if type(cosState.savedEquipped.Loadout[slot]) == "string" and cosState.savedEquipped.Loadout[slot] ~= "" then
-                    curLoadout[slot] = cosState.savedEquipped.Loadout[slot]
-                    changedLoadout = true
-                end
-            end
-            if changedLoadout then
-                local encL, okL = safeJsonEncode(curLoadout)
-                if okL then pcall(function() LocalPlayer:SetAttribute("Loadout", encL) end) end
-                if curLoadout.Gloves then pcall(function() LocalPlayer:SetAttribute("Gloves", curLoadout.Gloves) end) end
-            end
-            if type(cosState.savedEquipped.EmoteWheel) == "table" and #cosState.savedEquipped.EmoteWheel > 0 then
-                local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
-                if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
-            end
-            if type(cosState.savedEquipped.Aura) == "string" and cosState.savedEquipped.Aura ~= "" then
-                pcall(function()
-                    LocalPlayer:SetAttribute("Aura", cosState.savedEquipped.Aura)
-                    LocalPlayer:SetAttribute("AuraOn", true)
-                end)
-            end
-            if type(cosState.savedEquipped.Style) == "string" and cosState.savedEquipped.Style ~= "" then
-                pcall(function()
-                    LocalPlayer:SetAttribute("Style", cosState.savedEquipped.Style)
-                    LocalPlayer:SetAttribute("StyleOn", true)
-                end)
-            end
-            if type(cosState.savedEquipped.Title) == "string" and cosState.savedEquipped.Title ~= "" then
-                pcall(function() LocalPlayer:SetAttribute("Title", cosState.savedEquipped.Title) end)
-            end
-        elseif cosState.realDefaults ~= nil then
-            for attrName, origVal in pairs(cosState.realDefaults) do
-                pcall(function()
-                    LocalPlayer:SetAttribute(attrName, origVal)
-                end)
+                SVB_Ctx.desiredMoveTarget = moveTarget
+                SVB_Ctx.lastAiState.target = moveTarget
+                SVB_Ctx.lastAiState.inBounds = pred and pred.inBounds ~= false or true
             end
         end
-    end
 
-    -- ========================================================================
-    -- VISUALS: POOLED 2D OVERLAY, 3D TRAJECTORY, LANDING, HITBOX & PLAYER/BOT ESP
-    -- ========================================================================
+        if SVB_Engine._stepVisuals then
+            pcall(SVB_Engine._stepVisuals, safeDt, now, ballPos, ballVel, pred, myChar, myHRP, myHum, mySide, oppSide, allies, enemies, slapReach, setReach, bumpReach, diveReach)
+        end
+        if SVB_Engine._stepExtras then
+            pcall(SVB_Engine._stepExtras, safeDt, now, myChar, myHRP, myHum, mySide, oppSide)
+        end
+    end
+end)()
+
+-- ============================================================================
+-- CLOSURE 2: VISUALS (CUSTOM BALL TRAILS, HIT EFFECTS, HUD, GRID & ESP)
+-- ============================================================================
+;(function()
+    local COURT = SVB_Ctx.COURT
+    local liveBallState = SVB_Ctx.liveBallState
+
     local visGui = Instance.new("ScreenGui")
     visGui.Name = "CoreXYZ_SVB_Visuals"
     visGui.IgnoreGuiInset = true
@@ -7849,8 +7766,13 @@ local SVB_Engine = {}
     visFolder.Name = "CoreXyz_SVB_3DVisuals"
     visFolder.Parent = workspace
 
+    local fxFolder = Instance.new("Folder")
+    fxFolder.Name = "Effects"
+    fxFolder.Parent = visFolder
+
+    -- 3D Trajectory Pool
     local trajParts = {}
-    for ti = 1, 28 do
+    for ti = 1, 30 do
         local seg = Instance.new("Part")
         seg.Name = "TrajSeg_" .. ti
         seg.Anchored = true
@@ -7893,18 +7815,18 @@ local SVB_Engine = {}
     hitboxPlayerSphere.Transparency = 1
     hitboxPlayerSphere.Parent = visFolder
 
-    local hitboxBallSphere = Instance.new("Part")
-    hitboxBallSphere.Name = "HitboxBallSphere"
-    hitboxBallSphere.Shape = Enum.PartType.Ball
-    hitboxBallSphere.Anchored = true
-    hitboxBallSphere.CanCollide = false
-    hitboxBallSphere.CanQuery = false
-    hitboxBallSphere.CanTouch = false
-    hitboxBallSphere.CastShadow = false
-    hitboxBallSphere.Material = Enum.Material.ForceField
-    hitboxBallSphere.Color = Color3.fromRGB(90, 255, 175)
-    hitboxBallSphere.Transparency = 1
-    hitboxBallSphere.Parent = visFolder
+    local hitboxDiveSphere = Instance.new("Part")
+    hitboxDiveSphere.Name = "HitboxDiveSphere"
+    hitboxDiveSphere.Shape = Enum.PartType.Ball
+    hitboxDiveSphere.Anchored = true
+    hitboxDiveSphere.CanCollide = false
+    hitboxDiveSphere.CanQuery = false
+    hitboxDiveSphere.CanTouch = false
+    hitboxDiveSphere.CastShadow = false
+    hitboxDiveSphere.Material = Enum.Material.ForceField
+    hitboxDiveSphere.Color = Color3.fromRGB(90, 255, 175)
+    hitboxDiveSphere.Transparency = 1
+    hitboxDiveSphere.Parent = visFolder
 
     local hitterLinePart = Instance.new("Part")
     hitterLinePart.Name = "HitterTargetLine"
@@ -7932,10 +7854,58 @@ local SVB_Engine = {}
     hitterTargetRing.Size = Vector3.new(0.16, 4.4, 4.4)
     hitterTargetRing.Parent = visFolder
 
+    -- Court Boundary Grid + Net Height Line + Hotspot Rings
+    local courtGridParts = {}
+    do
+        local hl, hw = COURT.HalfLength, COURT.HalfWidth
+        local y = COURT.FloorY + 0.08
+        local lineSpecs = {
+            { Vector3.new(0, y, -hw), Vector3.new(hl * 2, 0.14, 0.28), Color3.fromRGB(220, 225, 255) },
+            { Vector3.new(0, y, hw), Vector3.new(hl * 2, 0.14, 0.28), Color3.fromRGB(220, 225, 255) },
+            { Vector3.new(-hl, y, 0), Vector3.new(0.28, 0.14, hw * 2), Color3.fromRGB(220, 225, 255) },
+            { Vector3.new(hl, y, 0), Vector3.new(0.28, 0.14, hw * 2), Color3.fromRGB(220, 225, 255) },
+            { Vector3.new(0, COURT.NetTopY, 0), Vector3.new(0.22, 0.22, COURT.NetHalfWidth * 2), Color3.fromRGB(255, 195, 85) },
+        }
+        for idx, spec in ipairs(lineSpecs) do
+            local p = Instance.new("Part")
+            p.Name = "CourtGrid_" .. idx
+            p.Anchored = true
+            p.CanCollide = false
+            p.CanQuery = false
+            p.CanTouch = false
+            p.CastShadow = false
+            p.Material = Enum.Material.Neon
+            p.Color = spec[3]
+            p.Size = spec[2]
+            p.Position = spec[1]
+            p.Transparency = 1
+            p.Parent = visFolder
+            courtGridParts[idx] = p
+        end
+        for sideIdx, sx in ipairs({ -COURT.BonusSpotX, COURT.BonusSpotX }) do
+            local ring = Instance.new("Part")
+            ring.Name = "HotspotRing_" .. sideIdx
+            ring.Shape = Enum.PartType.Cylinder
+            ring.Anchored = true
+            ring.CanCollide = false
+            ring.CanQuery = false
+            ring.CanTouch = false
+            ring.CastShadow = false
+            ring.Material = Enum.Material.Neon
+            ring.Color = Color3.fromRGB(90, 255, 175)
+            ring.Size = Vector3.new(0.12, COURT.BonusSpotRadius * 2, COURT.BonusSpotRadius * 2)
+            ring.CFrame = CFrame.new(sx, y, 0) * CFrame.Angles(0, 0, math.rad(90))
+            ring.Transparency = 1
+            ring.Parent = visFolder
+            table.insert(courtGridParts, ring)
+        end
+    end
+
+    -- 2D Labels & Live Rally HUD
     local ballLabel = Instance.new("TextLabel")
     ballLabel.Name = "BallESPLabel"
     ballLabel.AnchorPoint = Vector2.new(0.5, 1)
-    ballLabel.Size = UDim2.fromOffset(180, 18)
+    ballLabel.Size = UDim2.fromOffset(200, 18)
     ballLabel.BackgroundTransparency = 1
     ballLabel.Font = Enum.Font.Code
     ballLabel.TextColor3 = Color3.fromRGB(160, 235, 255)
@@ -7947,7 +7917,7 @@ local SVB_Engine = {}
     local landingLabel = Instance.new("TextLabel")
     landingLabel.Name = "LandingLabel"
     landingLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-    landingLabel.Size = UDim2.fromOffset(160, 16)
+    landingLabel.Size = UDim2.fromOffset(180, 16)
     landingLabel.BackgroundTransparency = 1
     landingLabel.Font = Enum.Font.Code
     landingLabel.TextColor3 = Color3.fromRGB(255, 150, 165)
@@ -7955,6 +7925,29 @@ local SVB_Engine = {}
     landingLabel.TextSize = 11
     landingLabel.Visible = false
     landingLabel.Parent = visGui
+
+    local rallyHudFrame = Instance.new("Frame")
+    rallyHudFrame.Name = "RallyHUD"
+    rallyHudFrame.AnchorPoint = Vector2.new(0.5, 0)
+    rallyHudFrame.Position = UDim2.new(0.5, 0, 0, 56)
+    rallyHudFrame.Size = UDim2.fromOffset(390, 26)
+    rallyHudFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+    rallyHudFrame.BackgroundTransparency = 0.14
+    rallyHudFrame.Visible = false
+    rallyHudFrame.ZIndex = 20
+    rallyHudFrame.Parent = visGui
+    addCorner(rallyHudFrame, 99)
+    addStroke(rallyHudFrame, Color3.fromRGB(70, 70, 84), 1, 0.15)
+
+    local rallyHudLbl = Instance.new("TextLabel")
+    rallyHudLbl.Size = UDim2.fromScale(1, 1)
+    rallyHudLbl.BackgroundTransparency = 1
+    rallyHudLbl.Font = Enum.Font.Code
+    rallyHudLbl.Text = "TOUCH 0/3  |  0 SPD  |  IN BOUNDS"
+    rallyHudLbl.TextColor3 = Color3.fromRGB(240, 240, 250)
+    rallyHudLbl.TextSize = 11
+    rallyHudLbl.ZIndex = 21
+    rallyHudLbl.Parent = rallyHudFrame
 
     local giftLabelPool = {}
     for gi = 1, 6 do
@@ -7972,6 +7965,376 @@ local SVB_Engine = {}
         giftLabelPool[gi] = gl
     end
 
+    -- ========================================================================
+    -- CUSTOM BALL TRAIL ENGINE (6 STYLES + SUPPRESS GAME DEFAULT TRAILS)
+    -- ========================================================================
+    local trailState = {
+        root = nil,
+        att0 = nil,
+        att1 = nil,
+        trail = nil,
+        suppressed = {},
+        wasStill = true,
+    }
+
+    local function cleanupCustomBallTrail()
+        if trailState.trail and trailState.trail.Parent then
+            pcall(function() trailState.trail:Destroy() end)
+        end
+        if trailState.att0 and trailState.att0.Parent then
+            pcall(function() trailState.att0:Destroy() end)
+        end
+        if trailState.att1 and trailState.att1.Parent then
+            pcall(function() trailState.att1:Destroy() end)
+        end
+        trailState.trail = nil
+        trailState.att0 = nil
+        trailState.att1 = nil
+        trailState.root = nil
+        trailState.wasStill = true
+        for tr, _ in pairs(trailState.suppressed) do
+            if tr and tr.Parent then
+                pcall(function() tr.Enabled = true end)
+            end
+        end
+        table.clear(trailState.suppressed)
+    end
+    SVB_Engine.cleanupCustomBallTrail = cleanupCustomBallTrail
+
+    local function stepCustomBallTrail(ballPart, ballVel, now)
+        if not SVB.CustomBallTrail or not ballPart or not ballPart.Parent or SVB.Unloaded then
+            if trailState.trail or next(trailState.suppressed) ~= nil then
+                cleanupCustomBallTrail()
+            end
+            return
+        end
+
+        local parentCheck = ballPart.Parent
+        local scanRoot = (parentCheck and parentCheck:IsA("Model")) and parentCheck or ballPart
+        for _, desc in ipairs(scanRoot:GetDescendants()) do
+            if desc:IsA("Trail") and desc.Name ~= "CoreXYZ_SVB_BallTrail" then
+                trailState.suppressed[desc] = true
+                if desc.Enabled then
+                    desc.Enabled = false
+                end
+            end
+        end
+
+        local widthScaleMult = math.clamp(tonumber(SVB.BallTrailWidth) or 1.0, 0.4, 2.0)
+        local speedBoost = math.clamp(ballVel.Magnitude / 55, 0.85, 1.35)
+        local ballR = math.max(ballPart.Size.Y * 0.46, COURT.BallRadius * 0.88) * widthScaleMult
+
+        if trailState.root ~= ballPart or not (trailState.trail and trailState.trail.Parent == ballPart) then
+            if trailState.trail and trailState.trail.Parent then trailState.trail:Destroy() end
+            if trailState.att0 and trailState.att0.Parent then trailState.att0:Destroy() end
+            if trailState.att1 and trailState.att1.Parent then trailState.att1:Destroy() end
+
+            local a0 = Instance.new("Attachment")
+            a0.Name = "CoreXYZ_SVB_TrailAtt0"
+            a0.Position = Vector3.new(0, ballR, 0)
+            a0.Parent = ballPart
+
+            local a1 = Instance.new("Attachment")
+            a1.Name = "CoreXYZ_SVB_TrailAtt1"
+            a1.Position = Vector3.new(0, -ballR, 0)
+            a1.Parent = ballPart
+
+            local tr = Instance.new("Trail")
+            tr.Name = "CoreXYZ_SVB_BallTrail"
+            tr.Attachment0 = a0
+            tr.Attachment1 = a1
+            tr.FaceCamera = true
+            tr.LightInfluence = 0.05
+            tr.MinLength = 0.12
+            tr.TextureMode = Enum.TextureMode.Stretch
+            tr.Parent = ballPart
+
+            trailState.att0 = a0
+            trailState.att1 = a1
+            trailState.trail = tr
+            trailState.root = ballPart
+            trailState.wasStill = true
+        else
+            trailState.att0.Position = Vector3.new(0, ballR, 0)
+            trailState.att1.Position = Vector3.new(0, -ballR, 0)
+        end
+
+        local tr = trailState.trail
+        local c1 = SVB.BallTrailColor1 or Color3.fromRGB(105, 205, 255)
+        local c2 = SVB.BallTrailColor2 or Color3.fromRGB(255, 255, 255)
+        local baseLife = math.clamp(tonumber(SVB.BallTrailLifetime) or 0.45, 0.15, 1.20)
+        local style = SVB.BallTrailStyle or "Neon Solid"
+
+        if style == "Rainbow Flow" then
+            local h = (now * 0.6) % 1
+            tr.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, hsvToColor3(h, 0.92, 1)),
+                ColorSequenceKeypoint.new(0.5, hsvToColor3((h + 0.33) % 1, 0.92, 1)),
+                ColorSequenceKeypoint.new(1, hsvToColor3((h + 0.66) % 1, 0.92, 1)),
+            })
+            tr.LightEmission = 0.95
+            tr.Lifetime = baseLife
+            tr.WidthScale = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1.0 * speedBoost),
+                NumberSequenceKeypoint.new(0.6, 0.65),
+                NumberSequenceKeypoint.new(1, 0.04),
+            })
+            tr.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.05),
+                NumberSequenceKeypoint.new(1, 1.0),
+            })
+        elseif style == "Gradient Fade" then
+            tr.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, c1),
+                ColorSequenceKeypoint.new(0.55, c2),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 16, 26)),
+            })
+            tr.LightEmission = 0.78
+            tr.Lifetime = baseLife
+            tr.WidthScale = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1.05 * speedBoost),
+                NumberSequenceKeypoint.new(1, 0.06),
+            })
+            tr.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.04),
+                NumberSequenceKeypoint.new(0.65, 0.38),
+                NumberSequenceKeypoint.new(1, 1.0),
+            })
+        elseif style == "Lightning Pulse" then
+            local pulseW = 0.65 + 0.35 * math.abs(math.sin(now * 16))
+            tr.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, c2),
+                ColorSequenceKeypoint.new(0.25, c1),
+                ColorSequenceKeypoint.new(1, c1),
+            })
+            tr.LightEmission = 1.0
+            tr.Lifetime = math.max(0.18, baseLife * 0.68)
+            tr.WidthScale = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, pulseW * speedBoost),
+                NumberSequenceKeypoint.new(0.35, 0.32),
+                NumberSequenceKeypoint.new(0.65, 0.90),
+                NumberSequenceKeypoint.new(1, 0.02),
+            })
+            tr.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.0),
+                NumberSequenceKeypoint.new(1, 1.0),
+            })
+        elseif style == "Starlight Ribbon" then
+            tr.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                ColorSequenceKeypoint.new(0.35, c1:Lerp(c2, 0.35)),
+                ColorSequenceKeypoint.new(1, c2),
+            })
+            tr.LightEmission = 0.95
+            tr.Lifetime = math.min(1.2, baseLife * 1.25)
+            tr.WidthScale = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1.15 * speedBoost),
+                NumberSequenceKeypoint.new(0.5, 0.7),
+                NumberSequenceKeypoint.new(1, 0.04),
+            })
+            tr.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.06),
+                NumberSequenceKeypoint.new(0.7, 0.42),
+                NumberSequenceKeypoint.new(1, 1.0),
+            })
+        elseif style == "Flame Streak" then
+            tr.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 245, 165)),
+                ColorSequenceKeypoint.new(0.35, c1),
+                ColorSequenceKeypoint.new(0.75, c2:Lerp(Color3.fromRGB(255, 75, 30), 0.55)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(45, 12, 8)),
+            })
+            tr.LightEmission = 1.0
+            tr.Lifetime = baseLife
+            tr.WidthScale = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1.18 * speedBoost),
+                NumberSequenceKeypoint.new(0.45, 0.85),
+                NumberSequenceKeypoint.new(1, 0.02),
+            })
+            tr.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.02),
+                NumberSequenceKeypoint.new(0.7, 0.45),
+                NumberSequenceKeypoint.new(1, 1.0),
+            })
+        else
+            tr.Color = ColorSequence.new(c1)
+            tr.LightEmission = 0.88
+            tr.Lifetime = baseLife
+            tr.WidthScale = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1.0 * speedBoost),
+                NumberSequenceKeypoint.new(1, 0.1),
+            })
+            tr.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.06),
+                NumberSequenceKeypoint.new(1, 1.0),
+            })
+        end
+
+        local shouldEnable = ballVel.Magnitude > 1.8
+        if shouldEnable and trailState.wasStill then
+            pcall(function() tr:Clear() end)
+        end
+        trailState.wasStill = not shouldEnable
+        tr.Enabled = shouldEnable
+    end
+
+    -- ========================================================================
+    -- CUSTOM HIT EFFECTS & HIT SOUNDS (6 STYLES + PERFECT HIT ACCENT)
+    -- ========================================================================
+    local HIT_SOUNDS = {
+        ["Volley Boom"] = "rbxassetid://139246456147301",
+        ["Skeet / Gamesense"] = "rbxassetid://5447626464",
+        ["Neverlose"] = "rbxassetid://8726881116",
+        ["Bell"] = "rbxassetid://4590657391",
+        ["Bubble"] = "rbxassetid://6534947588",
+        ["Thwack Punch"] = "rbxassetid://9120299810",
+    }
+    local lastFxClock = 0
+
+    local function playSVBHitSound(isPerfect)
+        if not SVB.HitSoundEnabled or SVB.Unloaded then return end
+        pcall(function()
+            local snd = Instance.new("Sound")
+            snd.Name = "CoreXYZ_SVB_HitSound"
+            snd.SoundId = HIT_SOUNDS[SVB.HitSoundType or "Volley Boom"] or "rbxassetid://5447626464"
+            local baseVol = math.clamp(tonumber(SVB.HitSoundVolume) or 0.9, 0.1, 2.0)
+            snd.Volume = isPerfect and math.min(baseVol * 1.2, 2.0) or baseVol
+            snd.PlaybackSpeed = isPerfect and 1.08 or 1.0
+            snd.Parent = SoundService or workspace
+            snd:Play()
+            task.delay(2.0, function()
+                if snd and snd.Parent then snd:Destroy() end
+            end)
+        end)
+    end
+
+    function SVB_Engine.triggerHitEffectAt(worldPos, isPerfect)
+        if not worldPos or SVB.Unloaded then return end
+        local now = os.clock()
+        if (now - lastFxClock) < 0.06 then return end
+        lastFxClock = now
+
+        if SVB.HitSoundEnabled then
+            playSVBHitSound(isPerfect)
+        end
+        if not SVB.HitEffectEnabled then return end
+
+        local style = SVB.HitEffectStyle or "Shockwave Ring"
+        local baseCol = SVB.HitEffectColor or Color3.fromRGB(255, 110, 145)
+        if SVB.HitEffectPerfectAccent and isPerfect then
+            baseCol = Color3.fromRGB(255, 205, 65)
+        end
+        local scaleMult = math.clamp(tonumber(SVB.HitEffectScale) or 1.15, 0.5, 2.5) * (isPerfect and 1.22 or 1.0)
+        local dur = math.clamp(tonumber(SVB.HitEffectDuration) or 0.75, 0.3, 1.8)
+        local fxInfo = TweenInfo.new(dur, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+        pcall(function()
+            local anchor = Instance.new("Part")
+            anchor.Name = "SVB_HitFX_Anchor"
+            anchor.Size = Vector3.new(0.5, 0.5, 0.5)
+            anchor.Transparency = 1
+            anchor.Anchored = true
+            anchor.CanCollide = false
+            anchor.CanQuery = false
+            anchor.CanTouch = false
+            anchor.CFrame = CFrame.new(worldPos)
+            anchor.Parent = fxFolder
+
+            if style == "3D Cross Burst" then
+                for _, rot in ipairs({ 45, -45, 0, 90 }) do
+                    local bar = Instance.new("Part")
+                    bar.Size = Vector3.new(0.18 * scaleMult, 2.8 * scaleMult, 0.18 * scaleMult)
+                    bar.Material = Enum.Material.Neon
+                    bar.Color = baseCol
+                    bar.Anchored = true
+                    bar.CanCollide = false
+                    bar.CanQuery = false
+                    bar.CanTouch = false
+                    bar.CFrame = CFrame.new(worldPos) * CFrame.Angles(math.rad(rot), math.rad(rot * 0.5), math.rad(rot))
+                    bar.Parent = anchor
+                    tween(bar, fxInfo, { Size = Vector3.new(0.05, 5.2 * scaleMult, 0.05), Transparency = 1 })
+                end
+            elseif style == "Electric Sparks" or style == "Frost Shatter" then
+                local pe = Instance.new("ParticleEmitter")
+                pe.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                    ColorSequenceKeypoint.new(0.4, baseCol),
+                    ColorSequenceKeypoint.new(1, baseCol),
+                })
+                pe.LightEmission = 1
+                pe.Size = NumberSequence.new(0.42 * scaleMult, 0)
+                pe.Lifetime = NumberRange.new(dur * 0.45, dur * 0.9)
+                pe.Speed = NumberRange.new(16 * scaleMult, 34 * scaleMult)
+                pe.SpreadAngle = Vector2.new(180, 180)
+                pe.RotSpeed = (style == "Frost Shatter") and NumberRange.new(-280, 280) or NumberRange.new(-90, 90)
+                pe.Rate = 0
+                pe.Parent = anchor
+                pe:Emit(32)
+            elseif style == "Starburst Nova" then
+                local core = Instance.new("Part")
+                core.Shape = Enum.PartType.Ball
+                core.Size = Vector3.new(0.8, 0.8, 0.8) * scaleMult
+                core.Material = Enum.Material.Neon
+                core.Color = Color3.new(1, 1, 1)
+                core.Transparency = 0.05
+                core.Anchored = true
+                core.CanCollide = false
+                core.CanQuery = false
+                core.CanTouch = false
+                core.CFrame = CFrame.new(worldPos)
+                core.Parent = anchor
+                tween(core, fxInfo, { Size = Vector3.new(5.5, 5.5, 5.5) * scaleMult, Color = baseCol, Transparency = 1 })
+
+                local pe = Instance.new("ParticleEmitter")
+                pe.Color = ColorSequence.new(baseCol)
+                pe.LightEmission = 1
+                pe.Size = NumberSequence.new(0.5 * scaleMult, 0)
+                pe.Lifetime = NumberRange.new(dur * 0.5, dur)
+                pe.Speed = NumberRange.new(20 * scaleMult, 38 * scaleMult)
+                pe.SpreadAngle = Vector2.new(180, 180)
+                pe.Rate = 0
+                pe.Parent = anchor
+                pe:Emit(24)
+            elseif style == "Plasma Implosion" then
+                local shell = Instance.new("Part")
+                shell.Shape = Enum.PartType.Ball
+                shell.Size = Vector3.new(6.8, 6.8, 6.8) * scaleMult
+                shell.Material = Enum.Material.ForceField
+                shell.Color = baseCol
+                shell.Transparency = 0.25
+                shell.Anchored = true
+                shell.CanCollide = false
+                shell.CanQuery = false
+                shell.CanTouch = false
+                shell.CFrame = CFrame.new(worldPos)
+                shell.Parent = anchor
+                tween(shell, fxInfo, { Size = Vector3.new(0.4, 0.4, 0.4), Transparency = 1 })
+            else
+                -- Shockwave Ring
+                local ring = Instance.new("Part")
+                ring.Shape = Enum.PartType.Ball
+                ring.Size = Vector3.new(0.7, 0.7, 0.7) * scaleMult
+                ring.Material = Enum.Material.ForceField
+                ring.Color = baseCol
+                ring.Transparency = 0.12
+                ring.Anchored = true
+                ring.CanCollide = false
+                ring.CanQuery = false
+                ring.CanTouch = false
+                ring.CFrame = CFrame.new(worldPos)
+                ring.Parent = anchor
+                tween(ring, fxInfo, { Size = Vector3.new(7.4, 7.4, 7.4) * scaleMult, Transparency = 1 })
+            end
+
+            task.delay(dur + 0.15, function()
+                if anchor and anchor.Parent then
+                    pcall(function() anchor:Destroy() end)
+                end
+            end)
+        end)
+    end
+
+    -- Pooled Unit ESP (Team attribute accurate + PlayerRemoving cleanup)
     local espPools = {}
     local function createUnitESPPool(key)
         local corners = {}
@@ -8020,6 +8383,16 @@ local SVB_Engine = {}
         return { corners = corners, topTxt = topTxt, botTxt = botTxt, hl = hl }
     end
 
+    local function destroyUnitPool(uKey)
+        local pool = espPools[uKey]
+        if not pool then return end
+        espPools[uKey] = nil
+        for _, c in ipairs(pool.corners) do pcall(function() c:Destroy() end) end
+        pcall(function() pool.topTxt:Destroy() end)
+        pcall(function() pool.botTxt:Destroy() end)
+        if pool.hl then pcall(function() pool.hl:Destroy() end) end
+    end
+
     local function hideUnitPool(pool)
         if not pool then return end
         for _, c in ipairs(pool.corners) do c.Visible = false end
@@ -8030,6 +8403,10 @@ local SVB_Engine = {}
             pool.hl.Adornee = nil
         end
     end
+
+    SVB_Engine.trackConn(Players.PlayerRemoving:Connect(function(plr)
+        destroyUnitPool("plr_" .. tostring(plr.UserId or plr.Name))
+    end))
 
     local function setCornerBox(corners, minX, minY, maxX, maxY, col)
         local w = maxX - minX
@@ -8057,242 +8434,39 @@ local SVB_Engine = {}
         end
     end
 
-    local extraTimers = {
-        queueAt = 0,
-        rematchAt = 0,
-        skipAt = 0,
-        starTrainAt = 0,
-        chatAt = 0,
-        emoteAt = 0,
-        rewardsAt = 0,
-        auraAt = 0,
-        upgradeAt = 0,
-        cosmeticsAt = 0,
-        lastHomeScore = nil,
-        lastAwayScore = nil,
-        lastWinner = nil,
-        pendingScenario = nil,
-    }
+    SVB_Engine._stepVisuals = function(safeDt, now, ballPos, ballVel, pred, myChar, myHRP, myHum, mySide, oppSide, allies, enemies, slapReach, setReach, bumpReach, diveReach)
+        local bp = SVB_Engine.findBallPart and SVB_Engine.findBallPart()
+        stepCustomBallTrail(bp, ballVel or Vector3.zero, now)
 
-    -- Event-Driven Duel Invite & Intro Auto-Skip + Anti-AFK
-    pcall(function()
-        resolveExtraRemotes()
-        if extraRemotes.Duel and extraRemotes.Duel.OnClientEvent then
-            trackSVBConn(extraRemotes.Duel.OnClientEvent:Connect(function(pkt)
-                if SVB.AutoAcceptDuels and not SVB.Unloaded and type(pkt) == "table" and pkt.id and (pkt.state == "invited" or pkt.state == nil) then
-                    pcall(function() extraRemotes.Duel:FireServer("accept", pkt.id) end)
+        -- Court Boundary Grid
+        local gridTrans = SVB.CourtGridESP and 0.25 or 1
+        for _, gp in ipairs(courtGridParts) do
+            gp.Transparency = gridTrans
+        end
+
+        -- Live Rally & Touch HUD
+        if SVB.RallyHUD then
+            local touches = liveBallState.touchesOnSide or 0
+            local spd = ballVel and math.floor(ballVel.Magnitude + 0.5) or 0
+            local statusStr = "LIVE"
+            if pred then
+                if pred.willHitNet then
+                    statusStr = "NET HIT"
+                elseif not pred.inBounds then
+                    statusStr = "OUT OF BOUNDS"
+                else
+                    statusStr = string.format("IN (%.2fs)", pred.landTime or 0)
                 end
-            end))
-        end
-        if extraRemotes.Intro and extraRemotes.Intro.OnClientEvent then
-            trackSVBConn(extraRemotes.Intro.OnClientEvent:Connect(function()
-                if SVB.AutoSkipReplaysIntros and not SVB.Unloaded then
-                    pcall(function()
-                        LocalPlayer:SetAttribute("IntroPlaying", nil)
-                        extraRemotes.Intro:FireServer("done", { skipped = true, secs = 0 })
-                    end)
-                end
-            end))
-        end
-        if LocalPlayer and LocalPlayer.Idled then
-            trackSVBConn(LocalPlayer.Idled:Connect(function()
-                if SVB.AntiAFK and not SVB.Unloaded and VirtualUser then
-                    pcall(function()
-                        VirtualUser:CaptureController()
-                        VirtualUser:ClickButton2(Vector2.zero)
-                    end)
-                end
-            end))
-        end
-    end)
-
-    SVB_Engine._stepExtras = function(safeDt, now, ballPos, ballVel, pred, myChar, myHRP, myHum, mySide, oppSide, allies, enemies, slapReach, setReach, bumpReach, diveReach)
-        resolveExtraRemotes()
-        local inMatch = (LocalPlayer:GetAttribute("Team") ~= nil) or (LocalPlayer:GetAttribute("State") == "Match")
-
-        -- A. Player Movement & FOV
-        if myHum then
-            if not origPlayerCaps.captured then
-                origPlayerCaps.captured = true
-                origPlayerCaps.WalkSpeed = myHum.WalkSpeed
-                origPlayerCaps.JumpPower = myHum.JumpPower
-                origPlayerCaps.UseJumpPower = myHum.UseJumpPower
             end
-            if SVB.WalkspeedEnabled then
-                local targetWs = math.clamp(tonumber(SVB.WalkspeedValue) or 32, 16, 120)
-                if myHum.WalkSpeed ~= targetWs then myHum.WalkSpeed = targetWs end
-            elseif origPlayerCaps.prevWsOn and origPlayerCaps.WalkSpeed then
-                myHum.WalkSpeed = origPlayerCaps.WalkSpeed
-            end
-            origPlayerCaps.prevWsOn = SVB.WalkspeedEnabled
-
-            if SVB.JumpPowerEnabled then
-                local targetJp = math.clamp(tonumber(SVB.JumpPowerValue) or 65, 50, 200)
-                myHum.UseJumpPower = true
-                if myHum.JumpPower ~= targetJp then myHum.JumpPower = targetJp end
-            elseif origPlayerCaps.prevJpOn then
-                if origPlayerCaps.JumpPower then myHum.JumpPower = origPlayerCaps.JumpPower end
-                if origPlayerCaps.UseJumpPower ~= nil then myHum.UseJumpPower = origPlayerCaps.UseJumpPower end
-            end
-            origPlayerCaps.prevJpOn = SVB.JumpPowerEnabled
+            local arcStr = (liveBallState.lastActionKind ~= "") and string.upper(liveBallState.lastActionKind) or "RALLY"
+            rallyHudLbl.Text = string.format("TOUCH %d/3  ·  %d SPD  ·  %s  ·  %s", touches, spd, arcStr, statusStr)
+            rallyHudLbl.TextColor3 = (pred and not pred.inBounds) and Color3.fromRGB(95, 255, 145) or Color3.fromRGB(240, 240, 250)
+            rallyHudFrame.Visible = true
+        else
+            rallyHudFrame.Visible = false
         end
+
         local cam = workspace and workspace.CurrentCamera
-        if cam then
-            if not origPlayerCaps.FOV then
-                origPlayerCaps.FOV = cam.FieldOfView
-            end
-            if SVB.FOVEnabled then
-                local targetFov = math.clamp(tonumber(SVB.FOVValue) or 90, 50, 120)
-                if math.abs(cam.FieldOfView - targetFov) > 0.2 then
-                    cam.FieldOfView = targetFov
-                end
-            elseif origPlayerCaps.prevFovOn and origPlayerCaps.FOV then
-                cam.FieldOfView = origPlayerCaps.FOV
-            end
-            origPlayerCaps.prevFovOn = SVB.FOVEnabled
-        end
-
-        -- B. Auto Queue / Auto Rematch / Auto Skip / AntiAFK / StarTrain
-        if SVB.AutoQueue and not inMatch and (now - extraTimers.queueAt) >= 2.2 then
-            local alreadyQueued = LocalPlayer:GetAttribute("Queued") == true or LocalPlayer:GetAttribute("MatchFound") == true or LocalPlayer:GetAttribute("Teleporting") == true
-            if not alreadyQueued and extraRemotes.Lobby then
-                extraTimers.queueAt = now
-                local modeMap = {
-                    ["1v1"] = { mode = "1v1" },
-                    ["2v2"] = { mode = "2v2" },
-                    ["3v3"] = { mode = "3v3" },
-                    ["Ranked 1v1"] = { mode = "1v1", kind = "ranked", via = "ranked" },
-                    ["Ranked 2v2"] = { mode = "2v2", kind = "ranked", via = "ranked" },
-                }
-                local args = modeMap[SVB.QueueMode or "1v1"] or { mode = "1v1" }
-                pcall(function() extraRemotes.Lobby:FireServer("queue", args) end)
-            end
-        end
-
-        if SVB.AutoRematch and (now - extraTimers.rematchAt) >= 1.5 then
-            local winner = workspace:GetAttribute("Winner") or LocalPlayer:GetAttribute("Winner")
-            if winner ~= nil and LocalPlayer:GetAttribute("PlayAgain") ~= true and extraRemotes.Lobby then
-                extraTimers.rematchAt = now
-                pcall(function() extraRemotes.Lobby:FireServer("again") end)
-            end
-        end
-
-        if SVB.AutoSkipReplaysIntros and (now - extraTimers.skipAt) >= 0.45 then
-            extraTimers.skipAt = now
-            if LocalPlayer:GetAttribute("IntroPlaying") == true and extraRemotes.Intro then
-                pcall(function()
-                    LocalPlayer:SetAttribute("IntroPlaying", nil)
-                    extraRemotes.Intro:FireServer("done", { skipped = true, secs = 0 })
-                end)
-            end
-            if workspace:GetAttribute("VoteSkip") == true or (LocalPlayer:GetAttribute("Watching") == true) then
-                if cachedRemotes.Act then
-                    pcall(function() cachedRemotes.Act:FireServer("replaySkip") end)
-                end
-            end
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
-            local introGui = pg and pg:FindFirstChild("SlapIntro")
-            if introGui and introGui:IsA("ScreenGui") and introGui.Enabled then
-                introGui.Enabled = false
-            end
-        end
-
-        if SVB.AntiAFK then
-            if LocalPlayer:GetAttribute("Afk") == true and extraRemotes.Lobby then
-                pcall(function() extraRemotes.Lobby:FireServer("back") end)
-            end
-        end
-
-        if SVB.StarTrain and not inMatch and (now - extraTimers.starTrainAt) >= 3.0 and extraRemotes.StarTrain then
-            extraTimers.starTrainAt = now
-            pcall(function()
-                extraRemotes.StarTrain:FireServer("quickBoard", false, false, false, 1)
-                extraRemotes.StarTrain:FireServer("missions")
-                extraRemotes.StarTrain:FireServer("ticket")
-                extraRemotes.StarTrain:FireServer("returnBall")
-                extraRemotes.StarTrain:FireServer("closeTicket")
-            end)
-        end
-
-        -- C. Chat Spam (Scenario-Aware Library) & Auto Emote
-        if SVB.ChatSpam then
-            local hScore = tonumber(workspace:GetAttribute("HomeScore"))
-            local aScore = tonumber(workspace:GetAttribute("AwayScore"))
-            local winner = workspace:GetAttribute("Winner")
-            if extraTimers.lastHomeScore ~= nil and hScore and aScore then
-                local myTeamSide = (mySide < 0) and "Home" or "Away"
-                if (myTeamSide == "Home" and hScore > extraTimers.lastHomeScore) or (myTeamSide == "Away" and aScore > extraTimers.lastAwayScore) then
-                    extraTimers.pendingScenario = "score"
-                elseif (myTeamSide == "Home" and aScore > extraTimers.lastAwayScore) or (myTeamSide == "Away" and hScore > extraTimers.lastHomeScore) then
-                    extraTimers.pendingScenario = "concede"
-                end
-            end
-            if winner ~= nil and winner ~= extraTimers.lastWinner then
-                extraTimers.pendingScenario = "win"
-            end
-            extraTimers.lastHomeScore = hScore
-            extraTimers.lastAwayScore = aScore
-            extraTimers.lastWinner = winner
-
-            if extraTimers.pendingScenario or (now - extraTimers.chatAt) >= 6.5 then
-                extraTimers.chatAt = now
-                local cat = extraTimers.pendingScenario or "idle"
-                extraTimers.pendingScenario = nil
-                local modeBank = CHAT_LIBRARY[SVB.ChatSpamMode or "Trash Talker"] or CHAT_LIBRARY["Trash Talker"]
-                local list = modeBank[cat] or modeBank.idle
-                if #list > 0 then
-                    sendChatMessage(list[math.random(1, #list)])
-                end
-            end
-        end
-
-        if SVB.AutoEmote and (now - extraTimers.emoteAt) >= 3.2 and cachedRemotes.Act then
-            extraTimers.emoteAt = now
-            local pick = SVB.SelectedEmote or "Random"
-            local emoteId = EMOTE_NAME_TO_ID[pick]
-            if not emoteId then
-                emoteId = EMOTE_LIST[math.random(1, #EMOTE_LIST)].id
-            end
-            pcall(function() cachedRemotes.Act:FireServer("emote", emoteId) end)
-        end
-
-        -- D. Auto Claim Rewards, Best Aura, Auto Upgrade
-        if SVB.AutoClaimRewards and not inMatch and (now - extraTimers.rewardsAt) >= 2.8 then
-            extraTimers.rewardsAt = now
-            sweepClaimAllRewards()
-        end
-
-        if SVB.AutoEquipBestAura and (now - extraTimers.auraAt) >= 3.5 then
-            extraTimers.auraAt = now
-            equipBestOwnedAura(now)
-        end
-
-        if SVB.AutoUpgrade and not inMatch and (now - extraTimers.upgradeAt) >= 2.4 and extraRemotes.Upgrades then
-            extraTimers.upgradeAt = now
-            local tokens = (tonumber(LocalPlayer:GetAttribute("UpTokens")) or 0) + (tonumber(LocalPlayer:GetAttribute("UpPaid")) or 0)
-            local coins = tonumber(LocalPlayer:GetAttribute("Coins")) or 0
-            if tokens > 0 or coins >= 100 then
-                for _, track in ipairs({ "Dive", "Spike", "Serve", "Set" }) do
-                    pcall(function()
-                        extraRemotes.Upgrades:FireServer("buy", { key = track, placement = "sheet" })
-                        extraRemotes.Upgrades:FireServer("step", { track = track, where = "sheet" })
-                    end)
-                end
-            end
-        end
-
-        -- E. Unlock All Cosmetics Heartbeat Re-Sync
-        if SVB.UnlockAllCosmetics and (now - extraTimers.cosmeticsAt) >= 1.2 then
-            extraTimers.cosmeticsAt = now
-            SVB_Engine.syncUnlockAllCosmetics()
-        end
-
-        -- F. Client FX Hooks (Screen Shake / Hitstop)
-        if SVB.DisableScreenShake or SVB.DisableHitstopFreeze then
-            SVB_Engine.syncClientFxHooks()
-        end
-
-        -- G. Visuals Rendering (Ball, Trajectory, Landing, Hitbox, PowerUps, Player/Bot ESP, Hitter Target)
         if not cam then return end
         local function worldToScreen(pt)
             local v, onScreen = cam:WorldToViewportPoint(pt)
@@ -8304,6 +8478,7 @@ local SVB_Engine = {}
             local sp, onScr = worldToScreen(ballPos + Vector3.new(0, 3.0, 0))
             if onScr then
                 ballLabel.Position = UDim2.fromOffset(sp.X, sp.Y)
+                ballLabel.TextColor3 = SVB.BallESPColor or Color3.fromRGB(160, 235, 255)
                 ballLabel.Text = string.format("BALL  |  %.1fy  |  %.0f spd", ballPos.Y, ballVel.Magnitude)
                 ballLabel.Visible = true
             else
@@ -8319,6 +8494,7 @@ local SVB_Engine = {}
             local stride = math.max(1, math.floor((#samples - 1) / #trajParts))
             local segIdx = 0
             local i = 1
+            local tCol = (pred.willHitNet and Color3.fromRGB(255, 185, 70)) or (not pred.inBounds and Color3.fromRGB(90, 255, 145)) or (SVB.TrajectoryColor or Color3.fromRGB(115, 195, 255))
             while i < #samples and segIdx < #trajParts do
                 local nextI = math.min(#samples, i + stride)
                 local pA = samples[i].p
@@ -8327,6 +8503,7 @@ local SVB_Engine = {}
                 if diff.Magnitude > 0.05 then
                     segIdx = segIdx + 1
                     local part = trajParts[segIdx]
+                    part.Color = tCol
                     part.Size = Vector3.new(0.18, 0.18, diff.Magnitude)
                     part.CFrame = CFrame.lookAt(pA:Lerp(pB, 0.5), pB)
                     part.Transparency = 0.2
@@ -8340,15 +8517,18 @@ local SVB_Engine = {}
             for j = 1, #trajParts do trajParts[j].Transparency = 1 end
         end
 
-        -- Ball Landing Marker
+        -- Ball Landing Marker (Green = OUT, Custom/Pink = IN)
         if SVB.BallLanding and pred and pred.landPos then
             local lp = Vector3.new(pred.landPos.X, COURT.FloorY + 0.1, pred.landPos.Z)
+            local lCol = (not pred.inBounds) and Color3.fromRGB(90, 255, 145) or (SVB.LandingColor or Color3.fromRGB(255, 110, 125))
+            landingRing.Color = lCol
             landingRing.CFrame = CFrame.new(lp) * CFrame.Angles(0, 0, math.rad(90))
             landingRing.Transparency = 0.25
             local sp, onScr = worldToScreen(lp + Vector3.new(0, 1.0, 0))
             if onScr then
                 landingLabel.Position = UDim2.fromOffset(sp.X, sp.Y)
-                landingLabel.Text = string.format("LAND  %.2fs", pred.landTime or 0)
+                landingLabel.TextColor3 = lCol
+                landingLabel.Text = string.format("%s  %.2fs", pred.inBounds and "LAND" or "OUT", pred.landTime or 0)
                 landingLabel.Visible = true
             else
                 landingLabel.Visible = false
@@ -8358,24 +8538,22 @@ local SVB_Engine = {}
             landingLabel.Visible = false
         end
 
-        -- Hitbox Visualizer
+        -- Accurate Hitbox Visualizer (Active Action Reach + Optional Dive Reach)
         if SVB.HitboxVisualizer and myHRP then
-            local r = math.max(slapReach, setReach, bumpReach, diveReach)
-            hitboxPlayerSphere.Size = Vector3.new(r * 2, r * 2, r * 2)
+            local actR = math.max(slapReach, setReach, bumpReach)
+            hitboxPlayerSphere.Size = Vector3.new(actR * 2, actR * 2, actR * 2)
             hitboxPlayerSphere.CFrame = myHRP.CFrame
-            hitboxPlayerSphere.Transparency = 0.82
-            if ballPos then
-                local mult = SVB.BallHitbox and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
-                local br = COURT.BallRadius * mult
-                hitboxBallSphere.Size = Vector3.new(br * 2, br * 2, br * 2)
-                hitboxBallSphere.CFrame = CFrame.new(ballPos)
-                hitboxBallSphere.Transparency = 0.62
+            hitboxPlayerSphere.Transparency = 0.80
+            if SVB_Engine.actionHitboxEnabled("Dive") then
+                hitboxDiveSphere.Size = Vector3.new(diveReach * 2, diveReach * 2, diveReach * 2)
+                hitboxDiveSphere.CFrame = myHRP.CFrame
+                hitboxDiveSphere.Transparency = 0.90
             else
-                hitboxBallSphere.Transparency = 1
+                hitboxDiveSphere.Transparency = 1
             end
         else
             hitboxPlayerSphere.Transparency = 1
-            hitboxBallSphere.Transparency = 1
+            hitboxDiveSphere.Transparency = 1
         end
 
         -- Power Ups & Giftdrop ESP
@@ -8409,17 +8587,29 @@ local SVB_Engine = {}
             giftLabelPool[gi].Visible = false
         end
 
-        -- Hitter Target Prediction
+        -- Hitter Target Prediction (includes LocalPlayer & attacker facing)
         local predictedHitterChar = nil
         local predictedAttackSpot = nil
-        if SVB.HitterTarget and ballPos then
-            local bestDist = 28
+        if SVB.HitterTarget and ballPos and (ballPos.X * oppSide) > -2 then
+            local bestDist = 26
+            local allDefenders = {}
+            for _, a in ipairs(allies) do table.insert(allDefenders, a) end
+            if myHRP then table.insert(allDefenders, { pos = myHRP.Position }) end
             for _, e in ipairs(enemies) do
                 local d = (e.pos - ballPos).Magnitude
                 if d < bestDist then
                     bestDist = d
                     predictedHitterChar = e.char
-                    predictedAttackSpot = pickSafestOpenCorner(mySide, allies, false)
+                    local look = e.hrp and e.hrp.CFrame.LookVector or Vector3.new(mySide, 0, 0)
+                    local dirX = (math.abs(look.X) > 0.15) and look.X or mySide
+                    local tProj = math.abs((mySide * 30 - e.pos.X) / math.max(math.abs(dirX), 0.25))
+                    local facePt = Vector3.new(math.clamp(mySide * 32, -COURT.HalfLength + 4, COURT.HalfLength - 4), COURT.FloorY, math.clamp(e.pos.Z + look.Z * tProj, -COURT.HalfWidth + 3, COURT.HalfWidth - 3))
+                    local bestOpenDist = 999
+                    for _, def in ipairs(allDefenders) do
+                        local dd = (Vector2.new(def.pos.X, def.pos.Z) - Vector2.new(facePt.X, facePt.Z)).Magnitude
+                        if dd < bestOpenDist then bestOpenDist = dd end
+                    end
+                    predictedAttackSpot = (bestOpenDist > 12) and facePt or Vector3.new(mySide * 46.5, COURT.FloorY, (facePt.Z >= 0) and 26.5 or -26.5)
                 end
             end
         end
@@ -8457,9 +8647,8 @@ local SVB_Engine = {}
                 hideUnitPool(pool)
                 return
             end
-            local tAttr = (model:GetAttribute("Team") or (playerObj and playerObj:GetAttribute("Team")))
-            local uSide = (hrp.Position.X < 0) and -1 or 1
-            local isAlly = (uSide == mySide)
+            local uSide, tAttr = SVB_Engine.resolveTeamSideFromInstance(model or playerObj, hrp.Position.X)
+            local isAlly = (tAttr ~= nil) and (uSide == mySide) or ((hrp.Position.X < 0 and -1 or 1) == mySide)
             local isHitter = (SVB.HitterTarget and predictedHitterChar == model)
             local col = isHitter and Color3.fromRGB(255, 70, 95)
                 or (isBot and Color3.fromRGB(255, 200, 85))
@@ -8576,18 +8765,929 @@ local SVB_Engine = {}
 
         for k, pool in pairs(espPools) do
             if not seenKeys[k] then
-                hideUnitPool(pool)
+                if string.sub(k, 1, 4) == "bot_" or string.sub(k, 1, 5) == "wbot_" then
+                    destroyUnitPool(k)
+                else
+                    hideUnitPool(pool)
+                end
             end
         end
     end
 
-    function SVB_Engine.unloadSVB()
-        SVB.Unloaded = true
-        for _, c in ipairs(svbConns) do
-            pcall(function() c:Disconnect() end)
+    function SVB_Engine._destroyVisuals()
+        cleanupCustomBallTrail()
+        for k in pairs(espPools) do
+            destroyUnitPool(k)
         end
-        table.clear(svbConns)
-        -- Restore Config.Reach & Config.Player cleanly
+        pcall(function()
+            if visGui then visGui:Destroy() end
+            if visFolder then visFolder:Destroy() end
+        end)
+    end
+end)()
+
+-- ============================================================================
+-- CLOSURE 3: AUTOMATION (MATCH, GAME, REWARDS, COSMETICS, SPOOFERS & UNLOAD)
+-- ============================================================================
+;(function()
+    local cachedRemotes = SVB_Ctx.cachedRemotes
+    local extraRemotes = SVB_Ctx.extraRemotes
+    local origPlayerCaps = SVB_Ctx.origPlayerCaps
+    local envRoot = SVB_Ctx.envRoot
+    local TextChatService = safeGetService("TextChatService")
+    local VirtualUser = safeGetService("VirtualUser")
+
+    local EMOTE_LIST = {
+        { id = "EmoteWave", name = "Wave" },
+        { id = "EmotePoint", name = "Point" },
+        { id = "EmoteCheer", name = "Cheer" },
+        { id = "EmoteDance", name = "Dance" },
+        { id = "EmoteShrug", name = "Shrug" },
+        { id = "EmoteSalute", name = "Salute" },
+        { id = "EmotePeace", name = "Peace Out" },
+        { id = "EmoteClap", name = "Slow Clap" },
+        { id = "EmoteSnowburst", name = "Snowburst" },
+        { id = "EmoteSnow", name = "Snow Angel" },
+        { id = "EmoteFlex", name = "Flex" },
+        { id = "EmoteLaugh", name = "Laugh It Off" },
+        { id = "EmoteDust", name = "Dust Off" },
+        { id = "EmoteDip", name = "Dip Lean" },
+        { id = "EmoteWrists", name = "Wrist Check" },
+        { id = "EmoteCount", name = "Count It Up" },
+        { id = "EmoteHop", name = "Money Hop" },
+        { id = "EmoteCrown", name = "Crown Me" },
+        { id = "EmoteKingpin", name = "Kingpin Stance" },
+        { id = "EmoteHoHo", name = "Ho Ho Ho" },
+        { id = "EmoteVice", name = "Pool Party" },
+        { id = "EmoteRankedS1", name = "Rank Reveal" },
+        { id = "EmoteRankedS2", name = "Frost Reveal" },
+    }
+    local EMOTE_NAME_TO_ID = {}
+    for _, em in ipairs(EMOTE_LIST) do
+        EMOTE_NAME_TO_ID[em.name] = em.id
+        EMOTE_NAME_TO_ID[em.id] = em.id
+    end
+
+    local CHAT_LIBRARY = {
+        ["Trash Talker"] = {
+            score = {
+                "too easy lol read that from a mile away",
+                "free point, thanks for watching the ball land",
+                "sit down, did you even swing on that?",
+                "unblockable angle, check your ankles",
+                "clipped and shipped, next rally please",
+                "you're lagging behind the play by 3 business days",
+                "painted the corner cleanly, keep chasing ghosts",
+                "light work, try diving earlier next time",
+            },
+            concede = {
+                "lucky bounce, watch this next serve",
+                "warm up point given for free, locking in now",
+                "alright cute point, don't get comfortable",
+                "lag spike saved you that time",
+            },
+            win = {
+                "gg ez, completely outclassed on the court",
+                "swept clean, queue up again if you want more",
+                "clinic is closed, thanks for the free ELO",
+                "zero sweat, see you in the rematch",
+            },
+            idle = {
+                "y'all gonna play or just spectate the net?",
+                "free court right here, step up",
+                "snoozefest rally, hit it harder",
+                "waiting on someone who can actually block",
+                "practice squad warming up out here",
+                "who taught y'all court spacing lmfao",
+            },
+        },
+        ["Good Girl"] = {
+            score = {
+                "yay nice rally!!",
+                "ooh good hustle everyone!!",
+                "whew that was so close, good game!",
+                "nice try!! almost had that save!",
+                "wow good play!!",
+                "haha that curve was crazy, wp!",
+            },
+            concede = {
+                "omg nice shot!!",
+                "wow clean spike! good point!",
+                "wp!! that placement was so good",
+                "ooo nice ace!!",
+            },
+            win = {
+                "gg!! thank you for playing with me!",
+                "gg everyone, that was super fun!!",
+                "good game!! let's rematch soon!",
+            },
+            idle = {
+                "good luck have fun everyone!!",
+                "you got this!! nice hustle!",
+                "wow this court is so fun!!",
+                "glhf!! hope we get a close rally!",
+                "nice skin btw!!",
+                "gg! good luck next point!",
+            },
+        },
+    }
+
+    local function resolveExtraRemotes()
+        local now = os.clock()
+        if (now - extraRemotes.scannedAt) < 1.5 and extraRemotes.Lobby then
+            return
+        end
+        extraRemotes.scannedAt = now
+        if not ReplicatedStorage then return end
+        local rf = ReplicatedStorage:FindFirstChild("Remotes")
+        if rf then
+            for _, rName in ipairs({ "Lobby", "Duel", "Intro", "Store", "BoomSpin", "FirstPlay", "FirstLook", "Auras", "Styles", "Titles", "Upgrades", "StarTrain", "Coach", "Mastery", "TechniqueMastery", "ClaimReward" }) do
+                extraRemotes[rName] = rf:FindFirstChild(rName) or extraRemotes[rName]
+            end
+            if not cachedRemotes.Act then
+                cachedRemotes.Act = rf:FindFirstChild("Play") or rf:FindFirstChild("Act")
+            end
+        end
+        local defChat = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+        if defChat then
+            extraRemotes.SayMessageRequest = defChat:FindFirstChild("SayMessageRequest") or extraRemotes.SayMessageRequest
+        end
+        if rf and not extraRemotes.SayMessageRequest then
+            extraRemotes.SayMessageRequest = rf:FindFirstChild("SayMessageRequest")
+        end
+    end
+
+    local function sendChatMessage(msg)
+        if type(msg) ~= "string" or msg == "" then return end
+        local sent = false
+        pcall(function()
+            if TextChatService then
+                local channels = TextChatService:FindFirstChild("TextChannels")
+                local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:FindFirstChildWhichIsA("TextChannel"))
+                if general and type(general.SendAsync) == "function" then
+                    general:SendAsync(msg)
+                    sent = true
+                end
+            end
+        end)
+        if not sent and extraRemotes.SayMessageRequest then
+            pcall(function()
+                extraRemotes.SayMessageRequest:FireServer(msg, "All")
+            end)
+        end
+    end
+
+    local function restorePlayerOverrides()
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            if origPlayerCaps.WalkSpeed then hum.WalkSpeed = origPlayerCaps.WalkSpeed end
+            if origPlayerCaps.JumpPower then hum.JumpPower = origPlayerCaps.JumpPower end
+            if origPlayerCaps.UseJumpPower ~= nil then hum.UseJumpPower = origPlayerCaps.UseJumpPower end
+        end
+        local cam = workspace and workspace.CurrentCamera
+        if cam and origPlayerCaps.FOV then
+            cam.FieldOfView = origPlayerCaps.FOV
+        end
+    end
+
+    local fxHooks = {
+        camCtl = nil, origShake = nil, origKick = nil,
+        hypeFx = nil, origHypeHitstop = nil,
+        ballView = nil, origBallHitstop = nil,
+        animatorMod = nil, origAnimHitstop = nil,
+    }
+    local function resolveClientModule(name)
+        local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+        local cl = ps and ps:FindFirstChild("Client")
+        return SVB_Engine.safeRequireChild(cl, name)
+    end
+    function SVB_Engine.syncClientFxHooks()
+        if not fxHooks.camCtl then
+            fxHooks.camCtl = resolveClientModule("CameraCtl")
+            if fxHooks.camCtl and type(fxHooks.camCtl.shake) == "function" and not fxHooks.origShake then
+                fxHooks.origShake = fxHooks.camCtl.shake
+                fxHooks.origKick = fxHooks.camCtl.kick
+                fxHooks.camCtl.shake = function(...)
+                    if SVB.DisableScreenShake and not SVB.Unloaded then return end
+                    if fxHooks.origShake then return fxHooks.origShake(...) end
+                end
+                if type(fxHooks.origKick) == "function" then
+                    fxHooks.camCtl.kick = function(...)
+                        if SVB.DisableScreenShake and not SVB.Unloaded then return end
+                        return fxHooks.origKick(...)
+                    end
+                end
+            end
+        end
+        if SVB.DisableScreenShake and fxHooks.camCtl and type(fxHooks.camCtl.still) == "function" then
+            pcall(fxHooks.camCtl.still)
+        end
+
+        if not fxHooks.hypeFx then
+            fxHooks.hypeFx = resolveClientModule("HypeFx")
+            if fxHooks.hypeFx and type(fxHooks.hypeFx.hitstop) == "function" and not fxHooks.origHypeHitstop then
+                fxHooks.origHypeHitstop = fxHooks.hypeFx.hitstop
+                fxHooks.hypeFx.hitstop = function(...)
+                    if SVB.DisableHitstopFreeze and not SVB.Unloaded then return end
+                    return fxHooks.origHypeHitstop(...)
+                end
+            end
+        end
+        if not fxHooks.ballView then
+            fxHooks.ballView = resolveClientModule("BallView")
+            if fxHooks.ballView and type(fxHooks.ballView.hitstop) == "function" and not fxHooks.origBallHitstop then
+                fxHooks.origBallHitstop = fxHooks.ballView.hitstop
+                fxHooks.ballView.hitstop = function(...)
+                    if SVB.DisableHitstopFreeze and not SVB.Unloaded then return end
+                    return fxHooks.origBallHitstop(...)
+                end
+            end
+        end
+        if not fxHooks.animatorMod then
+            fxHooks.animatorMod = resolveClientModule("Animator")
+            if fxHooks.animatorMod and type(fxHooks.animatorMod.hitstop) == "function" and not fxHooks.origAnimHitstop then
+                fxHooks.origAnimHitstop = fxHooks.animatorMod.hitstop
+                fxHooks.animatorMod.hitstop = function(...)
+                    if SVB.DisableHitstopFreeze and not SVB.Unloaded then return end
+                    return fxHooks.origAnimHitstop(...)
+                end
+            end
+        end
+    end
+    local function restoreClientFxHooks()
+        if fxHooks.camCtl then
+            if fxHooks.origShake then fxHooks.camCtl.shake = fxHooks.origShake end
+            if fxHooks.origKick then fxHooks.camCtl.kick = fxHooks.origKick end
+        end
+        if fxHooks.hypeFx and fxHooks.origHypeHitstop then fxHooks.hypeFx.hitstop = fxHooks.origHypeHitstop end
+        if fxHooks.ballView and fxHooks.origBallHitstop then fxHooks.ballView.hitstop = fxHooks.origBallHitstop end
+        if fxHooks.animatorMod and fxHooks.origAnimHitstop then fxHooks.animatorMod.hitstop = fxHooks.origAnimHitstop end
+    end
+
+    local KNOWN_CODES = { "LAUNCH", "SLAPFAM", "RANKED", "GLORY", "FREEZE", "SLAPMAS", "MERRY", "SAVEPIP" }
+    function SVB_Engine.redeemAllCodes()
+        resolveExtraRemotes()
+        local codesSeen, codeList = {}, {}
+        local function addCode(c)
+            if type(c) == "string" then
+                local up = string.upper(trimStr(c))
+                if up ~= "" and not codesSeen[up] then
+                    codesSeen[up] = true
+                    table.insert(codeList, up)
+                end
+            end
+        end
+        for _, c in ipairs(KNOWN_CODES) do addCode(c) end
+        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
+        for _, modName in ipairs({ "Config", "Shop", "Codes" }) do
+            local mod = SVB_Engine.safeRequireChild(sharedFolder, modName)
+            if type(mod) == "table" and type(mod.Codes) == "table" then
+                for k, v in pairs(mod.Codes) do
+                    if type(k) == "string" then addCode(k) end
+                    if type(v) == "table" and type(v.Code) == "string" then addCode(v.Code) end
+                end
+            end
+        end
+        if extraRemotes.Store then
+            for _, c in ipairs(codeList) do
+                pcall(function() extraRemotes.Store:FireServer("redeem", { code = c }) end)
+            end
+            notify("Game", string.format("Attempted redeeming %d codes!", #codeList), 3)
+        else
+            notify("Game", "Store remote not ready yet.", 3)
+        end
+    end
+
+    local RARITY_RANK = { Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythic = 5, Dev = 6 }
+    local function equipBestOwnedAura()
+        resolveExtraRemotes()
+        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
+        local aurasMod = SVB_Engine.safeRequireChild(sharedFolder, "Auras")
+        if not aurasMod or type(aurasMod.List) ~= "table" then return end
+        local ownedMap = safeJsonDecode(LocalPlayer:GetAttribute("AuraOwned")) or {}
+        local bestId, bestScore, bestIsServerOwned = nil, -1, false
+        for _, aura in ipairs(aurasMod.List) do
+            if type(aura) == "table" and aura.Id then
+                local realOwned = (ownedMap[aura.Id] == true)
+                if SVB.UnlockAllCosmetics or realOwned then
+                    local st = type(aura.Stats) == "table" and aura.Stats or {}
+                    local score = ((tonumber(st.speed) or 0) + (tonumber(st.reach) or 0)) * 10 + (RARITY_RANK[aura.Rarity] or 1)
+                    if score > bestScore then
+                        bestScore = score
+                        bestId = aura.Id
+                        bestIsServerOwned = realOwned
+                    end
+                end
+            end
+        end
+        if bestId and LocalPlayer:GetAttribute("Aura") ~= bestId then
+            if bestIsServerOwned and extraRemotes.Auras then
+                pcall(function()
+                    extraRemotes.Auras:FireServer("equip", { id = bestId, where = "sheet" })
+                end)
+            elseif SVB.UnlockAllCosmetics then
+                pcall(function()
+                    LocalPlayer:SetAttribute("Aura", bestId)
+                    LocalPlayer:SetAttribute("AuraOn", true)
+                end)
+            end
+        end
+    end
+
+    -- Cached lobby prompt tracker (zero GetDescendants() stutter loop)
+    local cachedLobbyPrompts = {}
+    local function registerLobbyPrompt(obj)
+        if obj and obj:IsA("ProximityPrompt") then
+            local nm = string.lower(tostring((obj.Parent and obj.Parent.Name or "") .. " " .. obj.ObjectText .. " " .. obj.ActionText))
+            if string.find(nm, "present") or string.find(nm, "stocking") or string.find(nm, "gift") or string.find(nm, "crate") or string.find(nm, "reward") then
+                cachedLobbyPrompts[obj] = true
+            end
+        end
+    end
+    local lobbyPromptsInitialScanned = false
+    SVB_Engine.trackConn(workspace.DescendantAdded:Connect(function(desc)
+        if SVB.AutoClaimRewards then
+            registerLobbyPrompt(desc)
+        end
+    end))
+
+    local function sweepClaimAllRewards()
+        resolveExtraRemotes()
+        if extraRemotes.BoomSpin then
+            local spins = tonumber(LocalPlayer:GetAttribute("BoomSpins")) or 0
+            if spins > 0 then
+                pcall(function() extraRemotes.BoomSpin:FireServer("spin", { n = 1 }) end)
+            end
+        end
+        if extraRemotes.FirstPlay then
+            if LocalPlayer:GetAttribute("DayOneCrate") == true then
+                pcall(function() extraRemotes.FirstPlay:FireServer("dayOne") end)
+            end
+            pcall(function() extraRemotes.FirstPlay:FireServer("tap") end)
+        end
+        if extraRemotes.FirstLook then
+            pcall(function() extraRemotes.FirstLook:FireServer("clear", {}) end)
+        end
+        if extraRemotes.Store then
+            pcall(function() extraRemotes.Store:FireServer("socialGift", {}) end)
+            pcall(function() extraRemotes.Store:FireServer("advent") end)
+            pcall(function() extraRemotes.Store:FireServer("adventMatch") end)
+            pcall(function() extraRemotes.Store:FireServer("wheel", {}) end)
+            local adventDay = tonumber(LocalPlayer:GetAttribute("AdventDay")) or 0
+            for d = 1, math.max(adventDay, 12) do
+                if d <= 25 then
+                    pcall(function() extraRemotes.Store:FireServer("xmasOpen", { n = d }) end)
+                end
+            end
+        end
+        if extraRemotes.ClaimReward then
+            pcall(function() extraRemotes.ClaimReward:FireServer("all") end)
+            pcall(function() extraRemotes.ClaimReward:FireServer("pass") end)
+        end
+        if extraRemotes.Coach then
+            pcall(function() extraRemotes.Coach:FireServer("learned", "all") end)
+        end
+        if extraRemotes.Mastery then
+            pcall(function() extraRemotes.Mastery:FireServer("hello") end)
+            pcall(function() extraRemotes.Mastery:FireServer("claimAll") end)
+        end
+        if extraRemotes.TechniqueMastery then
+            pcall(function() extraRemotes.TechniqueMastery:FireServer("claimAll") end)
+        end
+        if Env.fireproximityprompt and workspace then
+            if not lobbyPromptsInitialScanned then
+                lobbyPromptsInitialScanned = true
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    registerLobbyPrompt(obj)
+                end
+            end
+            for promptObj in pairs(cachedLobbyPrompts) do
+                if not promptObj or not promptObj.Parent then
+                    cachedLobbyPrompts[promptObj] = nil
+                elseif promptObj.Enabled then
+                    pcall(Env.fireproximityprompt, promptObj)
+                end
+            end
+        end
+    end
+    SVB_Engine.claimEverythingNow = function()
+        sweepClaimAllRewards()
+        notify("Game", "Swept Rewards, Spins, Coach, Mastery & Crates!", 3)
+    end
+
+    -- ========================================================================
+    -- COSMETICS (UNLOCK ALL + SPOOFERS) + SHARED MANUAL SILENT AIM __namecall
+    -- ========================================================================
+    local SVB_COSMETICS_FILE = CONFIG_FOLDER .. "/UnlockedCosmetics.json"
+    local SLAP_SLOTS = { "Ball", "Explosion", "Gloves", "Fire", "Serve", "HitFxServe", "HitFxSpike", "Hat", "Cape" }
+    local cosState = {
+        realDefaults = nil,
+        savedEquipped = { Loadout = {}, EmoteWheel = {}, Aura = nil, Style = nil, Title = nil },
+        hookedMetatable = false,
+    }
+
+    local function loadSavedSVBCosmetics()
+        local decoded = safeJsonDecode(safeReadFile(SVB_COSMETICS_FILE))
+        if type(decoded) == "table" then
+            if type(decoded.Loadout) == "table" then cosState.savedEquipped.Loadout = decoded.Loadout end
+            if type(decoded.EmoteWheel) == "table" then cosState.savedEquipped.EmoteWheel = decoded.EmoteWheel end
+            if type(decoded.Aura) == "string" then cosState.savedEquipped.Aura = decoded.Aura end
+            if type(decoded.Style) == "string" then cosState.savedEquipped.Style = decoded.Style end
+            if type(decoded.Title) == "string" then cosState.savedEquipped.Title = decoded.Title end
+        end
+    end
+    local function saveSVBCosmetics()
+        local enc, ok = safeJsonEncode(cosState.savedEquipped)
+        if ok and enc and enc ~= "{}" then
+            safeWriteFile(SVB_COSMETICS_FILE, enc)
+        end
+    end
+    loadSavedSVBCosmetics()
+
+    local function captureRealSVBDefaults(force)
+        if cosState.realDefaults ~= nil and not force then return end
+        if not LocalPlayer then return end
+        cosState.realDefaults = {
+            Owned = LocalPlayer:GetAttribute("Owned"),
+            Loadout = LocalPlayer:GetAttribute("Loadout"),
+            EmoteWheel = LocalPlayer:GetAttribute("EmoteWheel"),
+            Gloves = LocalPlayer:GetAttribute("Gloves"),
+            Styles = LocalPlayer:GetAttribute("Styles"),
+            Style = LocalPlayer:GetAttribute("Style"),
+            StyleOn = LocalPlayer:GetAttribute("StyleOn"),
+            AuraOwned = LocalPlayer:GetAttribute("AuraOwned"),
+            Aura = LocalPlayer:GetAttribute("Aura"),
+            AuraOn = LocalPlayer:GetAttribute("AuraOn"),
+            Title = LocalPlayer:GetAttribute("Title"),
+            TitlesAll = LocalPlayer:GetAttribute("TitlesAll"),
+        }
+    end
+
+    local function ensureSVBNamecallHook()
+        if cosState.hookedMetatable then return true end
+        local okHook = pcall(function()
+            local hookMeta = rawget(_G, "hookmetamethod") or (type(getgenv) == "function" and getgenv().hookmetamethod) or hookmetamethod
+            if type(hookMeta) ~= "function" then return end
+            cosState.hookedMetatable = true
+            local oldNamecall
+            oldNamecall = hookMeta(game, "__namecall", function(self, ...)
+                local method = type(getnamecallmethod) == "function" and getnamecallmethod() or ""
+                if (method == "FireServer" or method == "fireServer") and type(envRoot.__CoreXYZ_SVB_HookState) == "table" and envRoot.__CoreXYZ_SVB_HookState.Active and not SVB.Unloaded then
+                    local rName = typeof(self) == "Instance" and self.Name or ""
+                    local args = { ... }
+                    local action = args[1]
+                    local payload = args[2]
+
+                    -- 1. True Manual Silent Aim redirection
+                    if SVB.SilentAim and not SVB_Ctx.isInternalActFire and (rName == "Act" or rName == "ActFast") then
+                        if (action == "slap" or action == "set" or action == "bump" or action == "serve") and type(payload) == "table" and SVB_Engine.computeManualSilentAim then
+                            local aimDir, curlSide, optPt = SVB_Engine.computeManualSilentAim(action, payload.b or payload.o)
+                            if typeof(aimDir) == "Vector3" then
+                                payload.d = aimDir
+                                if curlSide ~= nil and (action == "slap" or action == "serve") then
+                                    payload.cs = curlSide
+                                end
+                                if optPt ~= nil then
+                                    payload.pt = optPt
+                                end
+                            end
+                        end
+                    end
+
+                    -- 2. Cosmetics Unlock All persistence
+                    if SVB.UnlockAllCosmetics then
+                        if rName == "Store" and (action == "equip" or action == "unequip") and type(payload) == "table" then
+                            local slot = tostring(payload.slot or "")
+                            local id = (action == "unequip") and "" or tostring(payload.id or "")
+                            if slot == "Emote" then
+                                local idx = math.clamp(tonumber(payload.wheelSlot) or tonumber(payload.i) or 1, 1, 8)
+                                cosState.savedEquipped.EmoteWheel = cosState.savedEquipped.EmoteWheel or {}
+                                for ei = 1, 8 do
+                                    if cosState.savedEquipped.EmoteWheel[ei] == nil then
+                                        cosState.savedEquipped.EmoteWheel[ei] = ""
+                                    end
+                                end
+                                cosState.savedEquipped.EmoteWheel[idx] = id
+                                local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
+                                if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
+                            elseif slot ~= "" then
+                                cosState.savedEquipped.Loadout = cosState.savedEquipped.Loadout or {}
+                                cosState.savedEquipped.Loadout[slot] = (id ~= "") and id or nil
+                                local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
+                                curLoadout[slot] = (id ~= "") and id or nil
+                                local encL, okL = safeJsonEncode(curLoadout)
+                                if okL then pcall(function() LocalPlayer:SetAttribute("Loadout", encL) end) end
+                                if slot == "Gloves" then
+                                    pcall(function() LocalPlayer:SetAttribute("Gloves", (id ~= "") and id or nil) end)
+                                end
+                            end
+                            saveSVBCosmetics()
+                        elseif rName == "Auras" and action == "equip" and type(payload) == "table" and payload.id then
+                            cosState.savedEquipped.Aura = tostring(payload.id)
+                            saveSVBCosmetics()
+                            pcall(function()
+                                LocalPlayer:SetAttribute("Aura", tostring(payload.id))
+                                LocalPlayer:SetAttribute("AuraOn", true)
+                            end)
+                        elseif rName == "Styles" and action == "equip" and type(payload) == "table" and payload.id then
+                            cosState.savedEquipped.Style = tostring(payload.id)
+                            saveSVBCosmetics()
+                            pcall(function()
+                                LocalPlayer:SetAttribute("Style", tostring(payload.id))
+                                LocalPlayer:SetAttribute("StyleOn", true)
+                            end)
+                        elseif rName == "Titles" and action == "wear" then
+                            local tId = type(payload) == "table" and payload.id or payload
+                            if type(tId) == "string" then
+                                cosState.savedEquipped.Title = tId
+                                saveSVBCosmetics()
+                                pcall(function() LocalPlayer:SetAttribute("Title", tId) end)
+                            end
+                        end
+                    end
+                end
+                return oldNamecall(self, ...)
+            end)
+        end)
+        return okHook
+    end
+    SVB_Engine.ensureSVBNamecallHook = ensureSVBNamecallHook
+
+    function SVB_Engine.syncSpoofers()
+        if not LocalPlayer then return end
+        captureRealSVBDefaults(false)
+        if SVB.SpoofStyleEnabled and not SVB.Unloaded then
+            pcall(function()
+                LocalPlayer:SetAttribute("Style", tostring(SVB.SpoofStyleValue or "Default"))
+                LocalPlayer:SetAttribute("StyleOn", true)
+            end)
+        elseif not SVB.UnlockAllCosmetics and cosState.realDefaults then
+            pcall(function()
+                LocalPlayer:SetAttribute("Style", cosState.realDefaults.Style)
+                LocalPlayer:SetAttribute("StyleOn", cosState.realDefaults.StyleOn)
+            end)
+        end
+
+        if SVB.SpoofAuraEnabled and not SVB.Unloaded then
+            pcall(function()
+                LocalPlayer:SetAttribute("Aura", tostring(SVB.SpoofAuraValue or "None"))
+                LocalPlayer:SetAttribute("AuraOn", SVB.SpoofAuraValue ~= "None")
+            end)
+        elseif not SVB.UnlockAllCosmetics and cosState.realDefaults then
+            pcall(function()
+                LocalPlayer:SetAttribute("Aura", cosState.realDefaults.Aura)
+                LocalPlayer:SetAttribute("AuraOn", cosState.realDefaults.AuraOn)
+            end)
+        end
+
+        if SVB.SpoofTitleEnabled and not SVB.Unloaded then
+            pcall(function()
+                LocalPlayer:SetAttribute("Title", tostring(SVB.SpoofTitleValue or "GRANDMASTER"))
+            end)
+        elseif not SVB.UnlockAllCosmetics and cosState.realDefaults then
+            pcall(function()
+                LocalPlayer:SetAttribute("Title", cosState.realDefaults.Title)
+            end)
+        end
+    end
+
+    function SVB_Engine.syncUnlockAllCosmetics()
+        if not LocalPlayer then return end
+        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
+        if SVB.UnlockAllCosmetics and not SVB.Unloaded then
+            captureRealSVBDefaults(false)
+            ensureSVBNamecallHook()
+            loadSavedSVBCosmetics()
+
+            local cosMod = SVB_Engine.safeRequireChild(sharedFolder, "Cosmetics")
+            if cosMod and type(cosMod.Items) == "table" then
+                local allIds = {}
+                for itemId in pairs(cosMod.Items) do
+                    if type(itemId) == "string" then
+                        table.insert(allIds, itemId)
+                    end
+                end
+                local encOwned, okOwned = safeJsonEncode(allIds)
+                if okOwned then pcall(function() LocalPlayer:SetAttribute("Owned", encOwned) end) end
+            end
+
+            local stylesMod = SVB_Engine.safeRequireChild(sharedFolder, "Styles")
+            if stylesMod and type(stylesMod.List) == "table" then
+                local styleIds = {}
+                for _, s in ipairs(stylesMod.List) do
+                    if type(s) == "table" and s.Id then table.insert(styleIds, s.Id) end
+                end
+                local encStyles, okStyles = safeJsonEncode(styleIds)
+                if okStyles then
+                    pcall(function()
+                        LocalPlayer:SetAttribute("Styles", encStyles)
+                        LocalPlayer:SetAttribute("StyleOn", true)
+                    end)
+                end
+            end
+
+            local aurasMod = SVB_Engine.safeRequireChild(sharedFolder, "Auras")
+            if aurasMod and type(aurasMod.List) == "table" then
+                local auraDict = {}
+                for _, a in ipairs(aurasMod.List) do
+                    if type(a) == "table" and a.Id then auraDict[a.Id] = true end
+                end
+                local encAuras, okAuras = safeJsonEncode(auraDict)
+                if okAuras then
+                    pcall(function()
+                        LocalPlayer:SetAttribute("AuraOwned", encAuras)
+                        LocalPlayer:SetAttribute("AuraOn", true)
+                    end)
+                end
+            end
+
+            pcall(function() LocalPlayer:SetAttribute("TitlesAll", true) end)
+
+            local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
+            local changedLoadout = false
+            for _, slot in ipairs(SLAP_SLOTS) do
+                if type(cosState.savedEquipped.Loadout[slot]) == "string" and cosState.savedEquipped.Loadout[slot] ~= "" then
+                    curLoadout[slot] = cosState.savedEquipped.Loadout[slot]
+                    changedLoadout = true
+                end
+            end
+            if changedLoadout then
+                local encL, okL = safeJsonEncode(curLoadout)
+                if okL then pcall(function() LocalPlayer:SetAttribute("Loadout", encL) end) end
+                if curLoadout.Gloves then pcall(function() LocalPlayer:SetAttribute("Gloves", curLoadout.Gloves) end) end
+            end
+            if type(cosState.savedEquipped.EmoteWheel) == "table" and #cosState.savedEquipped.EmoteWheel > 0 then
+                local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
+                if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
+            end
+            if not SVB.SpoofAuraEnabled and type(cosState.savedEquipped.Aura) == "string" and cosState.savedEquipped.Aura ~= "" then
+                pcall(function()
+                    LocalPlayer:SetAttribute("Aura", cosState.savedEquipped.Aura)
+                    LocalPlayer:SetAttribute("AuraOn", true)
+                end)
+            end
+            if not SVB.SpoofStyleEnabled and type(cosState.savedEquipped.Style) == "string" and cosState.savedEquipped.Style ~= "" then
+                pcall(function()
+                    LocalPlayer:SetAttribute("Style", cosState.savedEquipped.Style)
+                    LocalPlayer:SetAttribute("StyleOn", true)
+                end)
+            end
+            if not SVB.SpoofTitleEnabled and type(cosState.savedEquipped.Title) == "string" and cosState.savedEquipped.Title ~= "" then
+                pcall(function() LocalPlayer:SetAttribute("Title", cosState.savedEquipped.Title) end)
+            end
+        elseif cosState.realDefaults ~= nil then
+            for attrName, origVal in pairs(cosState.realDefaults) do
+                pcall(function() LocalPlayer:SetAttribute(attrName, origVal) end)
+            end
+            SVB_Engine.syncSpoofers()
+        end
+    end
+
+    local extraTimers = {
+        queueAt = 0, rematchAt = 0, skipAt = 0, starTrainAt = 0, chatAt = 0,
+        emoteAt = 0, rewardsAt = 0, spinAt = 0, coachAt = 0, auraAt = 0,
+        upgradeAt = 0, cosmeticsAt = 0, lastHomeScore = nil, lastAwayScore = nil,
+        lastWinner = nil, pendingScenario = nil,
+    }
+
+    pcall(function()
+        resolveExtraRemotes()
+        if extraRemotes.Duel and extraRemotes.Duel.OnClientEvent then
+            SVB_Engine.trackConn(extraRemotes.Duel.OnClientEvent:Connect(function(pkt)
+                if SVB.AutoAcceptDuels and not SVB.Unloaded and type(pkt) == "table" and pkt.id and (pkt.state == "invited" or pkt.state == nil) then
+                    pcall(function() extraRemotes.Duel:FireServer("accept", pkt.id) end)
+                end
+            end))
+        end
+        if extraRemotes.Intro and extraRemotes.Intro.OnClientEvent then
+            SVB_Engine.trackConn(extraRemotes.Intro.OnClientEvent:Connect(function()
+                if SVB.AutoSkipReplaysIntros and not SVB.Unloaded then
+                    pcall(function()
+                        LocalPlayer:SetAttribute("IntroPlaying", nil)
+                        extraRemotes.Intro:FireServer("done", { skipped = true, secs = 0 })
+                    end)
+                end
+            end))
+        end
+        if LocalPlayer and LocalPlayer.Idled then
+            SVB_Engine.trackConn(LocalPlayer.Idled:Connect(function()
+                if SVB.AntiAFK and not SVB.Unloaded and VirtualUser then
+                    pcall(function()
+                        VirtualUser:CaptureController()
+                        VirtualUser:ClickButton2(Vector2.zero)
+                    end)
+                end
+            end))
+        end
+    end)
+
+    SVB_Engine._stepExtras = function(safeDt, now, myChar, myHRP, myHum, mySide, oppSide)
+        resolveExtraRemotes()
+        local inMatch = (LocalPlayer:GetAttribute("Team") ~= nil) or (LocalPlayer:GetAttribute("State") == "Match")
+
+        if myHum then
+            if not origPlayerCaps.captured then
+                origPlayerCaps.captured = true
+                origPlayerCaps.WalkSpeed = myHum.WalkSpeed
+                origPlayerCaps.JumpPower = myHum.JumpPower
+                origPlayerCaps.UseJumpPower = myHum.UseJumpPower
+            end
+            if SVB.WalkspeedEnabled then
+                local targetWs = math.clamp(tonumber(SVB.WalkspeedValue) or 32, 16, 120)
+                if myHum.WalkSpeed ~= targetWs then myHum.WalkSpeed = targetWs end
+            elseif origPlayerCaps.prevWsOn and origPlayerCaps.WalkSpeed and not (SVB.AutoPlay and SVB.AISpeedBoost) then
+                myHum.WalkSpeed = origPlayerCaps.WalkSpeed
+            end
+            origPlayerCaps.prevWsOn = SVB.WalkspeedEnabled
+
+            if SVB.JumpPowerEnabled then
+                local targetJp = math.clamp(tonumber(SVB.JumpPowerValue) or 65, 50, 200)
+                myHum.UseJumpPower = true
+                if myHum.JumpPower ~= targetJp then myHum.JumpPower = targetJp end
+            elseif origPlayerCaps.prevJpOn then
+                if origPlayerCaps.JumpPower then myHum.JumpPower = origPlayerCaps.JumpPower end
+                if origPlayerCaps.UseJumpPower ~= nil then myHum.UseJumpPower = origPlayerCaps.UseJumpPower end
+            end
+            origPlayerCaps.prevJpOn = SVB.JumpPowerEnabled
+        end
+
+        local cam = workspace and workspace.CurrentCamera
+        if cam then
+            if not origPlayerCaps.FOV then origPlayerCaps.FOV = cam.FieldOfView end
+            if SVB.FOVEnabled then
+                local targetFov = math.clamp(tonumber(SVB.FOVValue) or 90, 50, 120)
+                if math.abs(cam.FieldOfView - targetFov) > 0.2 then cam.FieldOfView = targetFov end
+            elseif origPlayerCaps.prevFovOn and origPlayerCaps.FOV then
+                cam.FieldOfView = origPlayerCaps.FOV
+            end
+            origPlayerCaps.prevFovOn = SVB.FOVEnabled
+        end
+
+        if SVB.AutoQueue and not inMatch and (now - extraTimers.queueAt) >= 2.2 then
+            local alreadyQueued = LocalPlayer:GetAttribute("Queued") == true or LocalPlayer:GetAttribute("MatchFound") == true or LocalPlayer:GetAttribute("Teleporting") == true
+            if not alreadyQueued and extraRemotes.Lobby then
+                extraTimers.queueAt = now
+                local modeMap = {
+                    ["1v1"] = { mode = "1v1" },
+                    ["2v2"] = { mode = "2v2" },
+                    ["3v3"] = { mode = "3v3" },
+                    ["Ranked 1v1"] = { mode = "1v1", kind = "ranked", via = "ranked" },
+                    ["Ranked 2v2"] = { mode = "2v2", kind = "ranked", via = "ranked" },
+                }
+                local args = modeMap[SVB.QueueMode or "1v1"] or { mode = "1v1" }
+                pcall(function() extraRemotes.Lobby:FireServer("queue", args) end)
+            end
+        end
+
+        if SVB.AutoRematch and (now - extraTimers.rematchAt) >= 1.5 then
+            local winner = workspace:GetAttribute("Winner") or LocalPlayer:GetAttribute("Winner")
+            if winner ~= nil and LocalPlayer:GetAttribute("PlayAgain") ~= true and extraRemotes.Lobby then
+                extraTimers.rematchAt = now
+                pcall(function() extraRemotes.Lobby:FireServer("again") end)
+            end
+        end
+
+        if SVB.AutoSkipReplaysIntros and (now - extraTimers.skipAt) >= 0.45 then
+            extraTimers.skipAt = now
+            if LocalPlayer:GetAttribute("IntroPlaying") == true and extraRemotes.Intro then
+                pcall(function()
+                    LocalPlayer:SetAttribute("IntroPlaying", nil)
+                    extraRemotes.Intro:FireServer("done", { skipped = true, secs = 0 })
+                end)
+            end
+            if workspace:GetAttribute("VoteSkip") == true or (LocalPlayer:GetAttribute("Watching") == true) then
+                if cachedRemotes.Act then
+                    pcall(function() cachedRemotes.Act:FireServer("replaySkip") end)
+                end
+            end
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local introGui = pg and pg:FindFirstChild("SlapIntro")
+            if introGui and introGui:IsA("ScreenGui") and introGui.Enabled then
+                introGui.Enabled = false
+            end
+        end
+
+        if SVB.AntiAFK and LocalPlayer:GetAttribute("Afk") == true and extraRemotes.Lobby then
+            pcall(function() extraRemotes.Lobby:FireServer("back") end)
+        end
+
+        if SVB.StarTrain and not inMatch and (now - extraTimers.starTrainAt) >= 3.0 and extraRemotes.StarTrain then
+            extraTimers.starTrainAt = now
+            pcall(function()
+                extraRemotes.StarTrain:FireServer("quickBoard", false, false, false, 1)
+                extraRemotes.StarTrain:FireServer("missions")
+                extraRemotes.StarTrain:FireServer("ticket")
+                extraRemotes.StarTrain:FireServer("returnBall")
+                extraRemotes.StarTrain:FireServer("closeTicket")
+            end)
+        end
+
+        if SVB.ChatSpam then
+            local hScore = tonumber(workspace:GetAttribute("HomeScore"))
+            local aScore = tonumber(workspace:GetAttribute("AwayScore"))
+            local winner = workspace:GetAttribute("Winner")
+            if extraTimers.lastHomeScore ~= nil and hScore and aScore then
+                local myTeamSide = (mySide < 0) and "Home" or "Away"
+                if (myTeamSide == "Home" and hScore > extraTimers.lastHomeScore) or (myTeamSide == "Away" and aScore > extraTimers.lastAwayScore) then
+                    extraTimers.pendingScenario = "score"
+                elseif (myTeamSide == "Home" and aScore > extraTimers.lastAwayScore) or (myTeamSide == "Away" and hScore > extraTimers.lastHomeScore) then
+                    extraTimers.pendingScenario = "concede"
+                end
+            end
+            if winner ~= nil and winner ~= extraTimers.lastWinner then
+                extraTimers.pendingScenario = "win"
+            end
+            extraTimers.lastHomeScore = hScore
+            extraTimers.lastAwayScore = aScore
+            extraTimers.lastWinner = winner
+
+            if extraTimers.pendingScenario or (now - extraTimers.chatAt) >= 6.5 then
+                extraTimers.chatAt = now
+                local cat = extraTimers.pendingScenario or "idle"
+                extraTimers.pendingScenario = nil
+                local modeBank = CHAT_LIBRARY[SVB.ChatSpamMode or "Trash Talker"] or CHAT_LIBRARY["Trash Talker"]
+                local list = modeBank[cat] or modeBank.idle
+                if #list > 0 then sendChatMessage(list[math.random(1, #list)]) end
+            end
+        end
+
+        if SVB.AutoEmote and (now - extraTimers.emoteAt) >= 3.2 and cachedRemotes.Act then
+            extraTimers.emoteAt = now
+            local pick = SVB.SelectedEmote or "Random"
+            local emoteId = EMOTE_NAME_TO_ID[pick] or EMOTE_LIST[math.random(1, #EMOTE_LIST)].id
+            pcall(function() cachedRemotes.Act:FireServer("emote", emoteId) end)
+        end
+
+        if SVB.AutoClaimRewards and not inMatch and (now - extraTimers.rewardsAt) >= 2.8 then
+            extraTimers.rewardsAt = now
+            sweepClaimAllRewards()
+        end
+
+        if SVB.AutoBoomSpin and not inMatch and (now - extraTimers.spinAt) >= 1.8 and extraRemotes.BoomSpin then
+            local spins = tonumber(LocalPlayer:GetAttribute("BoomSpins")) or 0
+            if spins > 0 then
+                extraTimers.spinAt = now
+                pcall(function() extraRemotes.BoomSpin:FireServer("spin", { n = 1 }) end)
+            end
+        end
+
+        if SVB.AutoCoachMastery and not inMatch and (now - extraTimers.coachAt) >= 4.0 then
+            extraTimers.coachAt = now
+            if extraRemotes.Coach then pcall(function() extraRemotes.Coach:FireServer("learned", "all") end) end
+            if extraRemotes.Mastery then
+                pcall(function() extraRemotes.Mastery:FireServer("hello") end)
+                pcall(function() extraRemotes.Mastery:FireServer("claimAll") end)
+            end
+            if extraRemotes.TechniqueMastery then
+                pcall(function() extraRemotes.TechniqueMastery:FireServer("claimAll") end)
+            end
+        end
+
+        if SVB.AutoEquipBestAura and (now - extraTimers.auraAt) >= 3.5 then
+            extraTimers.auraAt = now
+            equipBestOwnedAura()
+        end
+
+        if SVB.AutoUpgrade and not inMatch and (now - extraTimers.upgradeAt) >= 2.2 and extraRemotes.Upgrades then
+            extraTimers.upgradeAt = now
+            local tokens = (tonumber(LocalPlayer:GetAttribute("UpTokens")) or 0) + (tonumber(LocalPlayer:GetAttribute("UpPaid")) or 0)
+            local coins = tonumber(LocalPlayer:GetAttribute("Coins")) or 0
+            if tokens > 0 or coins >= 100 then
+                local trackOrderMap = {
+                    ["All Balanced"] = { "Dive", "Spike", "Serve", "Set" },
+                    ["Spike First"] = { "Spike", "Serve", "Dive", "Set" },
+                    ["Dive First"] = { "Dive", "Set", "Spike", "Serve" },
+                    ["Serve First"] = { "Serve", "Spike", "Dive", "Set" },
+                    ["Set First"] = { "Set", "Dive", "Spike", "Serve" },
+                }
+                local tracks = trackOrderMap[SVB.UpgradePriority or "All Balanced"] or trackOrderMap["All Balanced"]
+                for _, track in ipairs(tracks) do
+                    pcall(function()
+                        extraRemotes.Upgrades:FireServer("buy", { key = track, placement = "sheet" })
+                        extraRemotes.Upgrades:FireServer("step", { track = track, where = "sheet" })
+                    end)
+                end
+            end
+        end
+
+        if SVB.UnlockAllCosmetics and (now - extraTimers.cosmeticsAt) >= 1.2 then
+            extraTimers.cosmeticsAt = now
+            SVB_Engine.syncUnlockAllCosmetics()
+        end
+
+        if SVB.SpoofStyleEnabled or SVB.SpoofAuraEnabled or SVB.SpoofTitleEnabled then
+            SVB_Engine.syncSpoofers()
+        end
+
+        if SVB.DisableScreenShake or SVB.DisableHitstopFreeze then
+            SVB_Engine.syncClientFxHooks()
+        end
+    end
+
+    function SVB_Engine.unloadSVB()
+        -- Restore hooks BEFORE marking SVB.Unloaded = true (pass forceRestore = true)
+        SVB.SilentAim = false
         SVB.BallHitbox = false
         SVB.NoLeanSlowdown = false
         SVB.NoRecovery = false
@@ -8599,14 +9699,30 @@ local SVB_Engine = {}
         SVB.DisableScreenShake = false
         SVB.DisableHitstopFreeze = false
         SVB.UnlockAllCosmetics = false
-        pcall(SVB_Engine.syncAllHooks)
+        SVB.CustomBallTrail = false
+        SVB.HitEffectEnabled = false
+        SVB.HitSoundEnabled = false
+        SVB.CourtGridESP = false
+        SVB.RallyHUD = false
+        SVB.SpoofStyleEnabled = false
+        SVB.SpoofAuraEnabled = false
+        SVB.SpoofTitleEnabled = false
+
+        pcall(SVB_Engine.syncAllHooks, true)
+        SVB.Unloaded = true
+
+        for _, c in ipairs(SVB_Ctx.svbConns) do
+            pcall(function() c:Disconnect() end)
+        end
+        table.clear(SVB_Ctx.svbConns)
+
         pcall(SVB_Engine.syncUnlockAllCosmetics)
+        pcall(SVB_Engine.syncSpoofers)
         pcall(restorePlayerOverrides)
         pcall(restoreClientFxHooks)
-        pcall(function()
-            if visGui then visGui:Destroy() end
-            if visFolder then visFolder:Destroy() end
-        end)
+        if SVB_Engine._destroyVisuals then
+            pcall(SVB_Engine._destroyVisuals)
+        end
         if type(envRoot.__CoreXYZ_SVB_HookState) == "table" then
             envRoot.__CoreXYZ_SVB_HookState.Active = false
         end
@@ -8625,13 +9741,20 @@ end)()
     local hitboxSec = UI.createSectionBox(MainTab, "Hitbox", "Left")
     local defenseSec = UI.createSectionBox(MainTab, "Defense", "Right")
 
-    -- Offense (Left Section 1)
+    -- Offense
     createToggle(offenseSec, "Silent Aim", false, function(val)
         SVB.SilentAim = (val == true)
-    end)
+        if val and SVB_Engine.ensureSVBNamecallHook then
+            pcall(SVB_Engine.ensureSVBNamecallHook)
+        end
+    end, { ShowKeybindBadge = true })
 
     createDropdown(offenseSec, "Aim", { "Smart", "Top Corners", "Bottom Corners", "Center" }, "Smart", function(opt)
         SVB.AimMode = opt
+    end)
+
+    createDropdown(offenseSec, "Shot Mode", { "Smart", "Power Spike", "Cross-Court", "Line Shot", "Tip / Dump", "Hotspot / Gift" }, "Smart", function(opt)
+        SVB.ShotMode = opt
     end)
 
     createDropdown(offenseSec, "Spike Curl", { "Smart", "Random", "Left", "Right" }, "Smart", function(opt)
@@ -8640,13 +9763,12 @@ end)()
 
     createToggle(offenseSec, "Auto Spike", false, function(val)
         SVB.AutoSpike = (val == true)
-    end)
+    end, { ShowKeybindBadge = true })
 
     createDropdown(offenseSec, "Spike", { "Default", "Jump-Only" }, "Default", function(opt)
         SVB.SpikeMode = opt
     end)
 
-    -- Ball Height Slider: Default 49.5y = mathematical sweet spot right above NetTopY (48.5y) for max downward cross-court angle
     createSlider(offenseSec, "Ball Height", 48.5, 56.0, 49.5, 0.1, "y", function(val)
         SVB.BallHeight = tonumber(val) or 49.5
     end)
@@ -8665,6 +9787,10 @@ end)()
 
     createToggle(offenseSec, "Auto Serve", false, function(val)
         SVB.AutoServe = (val == true)
+    end)
+
+    createToggle(offenseSec, "Serve Jump", true, function(val)
+        SVB.ServeJump = (val == true)
     end)
 
     createDropdown(offenseSec, "Serve Type", { "Smart", "Normal", "Swerve", "Fishtail", "Topspin", "Rocket" }, "Smart", function(opt)
@@ -8688,7 +9814,7 @@ end)()
         pcall(SVB_Engine.syncAllHooks)
     end)
 
-    -- Defense (Right Section 1)
+    -- Defense
     createToggle(defenseSec, "Auto Set", false, function(val)
         SVB.AutoSet = (val == true)
     end)
@@ -8719,7 +9845,7 @@ end)()
         pcall(SVB_Engine.syncAllHooks)
     end)
 
-    -- Hitbox (Left Section 2)
+    -- Hitbox
     createToggle(hitboxSec, "Ball Hitbox", false, function(val)
         SVB.BallHitbox = (val == true)
         pcall(SVB_Engine.syncAllHooks)
@@ -8746,10 +9872,28 @@ end)()
     -- Left 1: AI
     createToggle(aiSec, "Auto Play", false, function(val)
         SVB.AutoPlay = (val == true)
-    end)
+        pcall(SVB_Engine.syncAllHooks)
+    end, { ShowKeybindBadge = true })
 
     createDropdown(aiSec, "Style", { "Aggressive", "Balanced", "Defensive" }, "Aggressive", function(opt)
         SVB.AIStyle = opt
+        pcall(SVB_Engine.syncAllHooks)
+    end)
+
+    createToggle(aiSec, "Let Out-Balls Drop", true, function(val)
+        SVB.AILetOutBallsDrop = (val == true)
+    end)
+
+    createToggle(aiSec, "Predictive Anti-Block", true, function(val)
+        SVB.AIPredictiveAim = (val == true)
+    end)
+
+    createToggle(aiSec, "AI Speed Boost", true, function(val)
+        SVB.AISpeedBoost = (val == true)
+    end)
+
+    createToggle(aiSec, "Yield On Manual Move", true, function(val)
+        SVB.AIYieldOnManual = (val == true)
     end)
 
     -- Right 1: Match
@@ -8807,12 +9951,30 @@ end)()
         SVB.AutoClaimRewards = (val == true)
     end)
 
+    createToggle(gameSec, "Auto BoomSpin", false, function(val)
+        SVB.AutoBoomSpin = (val == true)
+    end)
+
+    createToggle(gameSec, "Auto Coach & Mastery", false, function(val)
+        SVB.AutoCoachMastery = (val == true)
+    end)
+
     createToggle(gameSec, "Auto Equips Best Aura", false, function(val)
         SVB.AutoEquipBestAura = (val == true)
     end)
 
     createToggle(gameSec, "Auto Upgrade", false, function(val)
         SVB.AutoUpgrade = (val == true)
+    end)
+
+    createDropdown(gameSec, "Upgrade Priority", { "All Balanced", "Spike First", "Dive First", "Serve First", "Set First" }, "All Balanced", function(opt)
+        SVB.UpgradePriority = opt
+    end)
+
+    createButton(gameSec, "Claim Everything Now", function()
+        if SVB_Engine.claimEverythingNow then
+            pcall(SVB_Engine.claimEverythingNow)
+        end
     end)
 
     createButton(gameSec, "Redeem All Codes", function()
@@ -8850,31 +10012,109 @@ end)()
     end)
 end)()
 
--- TAB 4: VISUALS (LEFT 1: BALL & ARENA, LEFT 2: COSMETICS, RIGHT 1: PLAYER & BOT)
+-- TAB 4: VISUALS (LEFT 1: BALL & ARENA, LEFT 2: HIT EFFECTS, LEFT 3: COSMETICS & SPOOFER, RIGHT 1: PLAYER & BOT)
 ;(function()
     local ballArenaSec = UI.createSectionBox(VisualsTab, "Ball & Arena", "Left")
-    local cosmeticsSec = UI.createSectionBox(VisualsTab, "Cosmetics", "Left")
+    local hitFxSec = UI.createSectionBox(VisualsTab, "Hit Effects", "Left")
+    local cosmeticsSec = UI.createSectionBox(VisualsTab, "Cosmetics & Spoofer", "Left")
     local playerBotSec = UI.createSectionBox(VisualsTab, "Player & Bot", "Right")
 
     -- Left 1: Ball & Arena
     createToggle(ballArenaSec, "Ball ESP", false, function(val)
         SVB.BallESP = (val == true)
-    end)
+    end, {
+        SwatchColor = SVB.BallESPColor,
+        OnColorChange = function(col) SVB.BallESPColor = col end,
+    })
 
     createToggle(ballArenaSec, "Ball 3D Trajectory", false, function(val)
         SVB.Ball3DTrajectory = (val == true)
-    end)
+    end, {
+        SwatchColor = SVB.TrajectoryColor,
+        OnColorChange = function(col) SVB.TrajectoryColor = col end,
+    })
 
     createToggle(ballArenaSec, "Ball Landing", false, function(val)
         SVB.BallLanding = (val == true)
+    end, {
+        SwatchColor = SVB.LandingColor,
+        OnColorChange = function(col) SVB.LandingColor = col end,
+    })
+
+    createToggle(ballArenaSec, "Custom Ball Trail", false, function(val)
+        SVB.CustomBallTrail = (val == true)
+        if not val and SVB_Engine.cleanupCustomBallTrail then
+            pcall(SVB_Engine.cleanupCustomBallTrail)
+        end
+    end, {
+        SwatchColor = SVB.BallTrailColor1,
+        OnColorChange = function(col) SVB.BallTrailColor1 = col end,
+        SwatchColor2 = SVB.BallTrailColor2,
+        OnColorChange2 = function(col) SVB.BallTrailColor2 = col end,
+    })
+
+    createDropdown(ballArenaSec, "Ball Trail Style", { "Neon Solid", "Gradient Fade", "Lightning Pulse", "Rainbow Flow", "Starlight Ribbon", "Flame Streak" }, "Neon Solid", function(opt)
+        SVB.BallTrailStyle = opt
+    end)
+
+    createSlider(ballArenaSec, "Trail Lifetime", 0.15, 1.20, 0.45, 0.05, "s", function(val)
+        SVB.BallTrailLifetime = tonumber(val) or 0.45
+    end)
+
+    createSlider(ballArenaSec, "Trail Width", 0.4, 2.0, 1.0, 0.05, "x", function(val)
+        SVB.BallTrailWidth = tonumber(val) or 1.0
     end)
 
     createToggle(ballArenaSec, "Hitbox Visualizer", false, function(val)
         SVB.HitboxVisualizer = (val == true)
     end)
 
+    createToggle(ballArenaSec, "Court Grid & Net Line", false, function(val)
+        SVB.CourtGridESP = (val == true)
+    end)
+
+    createToggle(ballArenaSec, "Live Rally & Touch HUD", false, function(val)
+        SVB.RallyHUD = (val == true)
+    end)
+
     createToggle(ballArenaSec, "Power Ups & Giftdrop ESP", false, function(val)
         SVB.PowerUpGiftDropESP = (val == true)
+    end)
+
+    -- Left 2: Hit Effects & Sounds
+    createToggle(hitFxSec, "Custom Hit Effects", false, function(val)
+        SVB.HitEffectEnabled = (val == true)
+    end, {
+        SwatchColor = SVB.HitEffectColor,
+        OnColorChange = function(col) SVB.HitEffectColor = col end,
+    })
+
+    createDropdown(hitFxSec, "Hit Effect Style", { "Shockwave Ring", "3D Cross Burst", "Electric Sparks", "Starburst Nova", "Plasma Implosion", "Frost Shatter" }, "Shockwave Ring", function(opt)
+        SVB.HitEffectStyle = opt
+    end)
+
+    createToggle(hitFxSec, "Perfect Hit Accent", true, function(val)
+        SVB.HitEffectPerfectAccent = (val == true)
+    end)
+
+    createSlider(hitFxSec, "Hit Effect Scale", 0.5, 2.5, 1.15, 0.05, "x", function(val)
+        SVB.HitEffectScale = tonumber(val) or 1.15
+    end)
+
+    createSlider(hitFxSec, "Hit Effect Duration", 0.3, 1.8, 0.75, 0.05, "s", function(val)
+        SVB.HitEffectDuration = tonumber(val) or 0.75
+    end)
+
+    createToggle(hitFxSec, "Custom Hit Sound", false, function(val)
+        SVB.HitSoundEnabled = (val == true)
+    end)
+
+    createDropdown(hitFxSec, "Hit Sound", { "Volley Boom", "Skeet / Gamesense", "Neverlose", "Bell", "Bubble", "Thwack Punch" }, "Volley Boom", function(opt)
+        SVB.HitSoundType = opt
+    end)
+
+    createSlider(hitFxSec, "Hit Sound Volume", 0.1, 2.0, 0.9, 0.05, "", function(val)
+        SVB.HitSoundVolume = tonumber(val) or 0.9
     end)
 
     -- Right 1: Player & Bot
@@ -8932,12 +10172,64 @@ end)()
         if SVB_Engine.syncClientFxHooks then pcall(SVB_Engine.syncClientFxHooks) end
     end)
 
-    -- Left 2: Cosmetics
+    -- Left 3: Cosmetics & Client Spoofer
     createToggle(cosmeticsSec, "Unlock All", false, function(val)
         SVB.UnlockAllCosmetics = (val == true)
         if SVB_Engine.syncUnlockAllCosmetics then
             pcall(SVB_Engine.syncUnlockAllCosmetics)
         end
+    end)
+
+    local styleChoices, auraChoices = { "Default" }, { "None" }
+    pcall(function()
+        local sh = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
+        local sm = SVB_Engine.safeRequireChild(sh, "Styles")
+        if sm and type(sm.List) == "table" then
+            for _, s in ipairs(sm.List) do
+                if type(s) == "table" and s.Id and not table.find(styleChoices, s.Id) then
+                    table.insert(styleChoices, s.Id)
+                end
+            end
+        end
+        local am = SVB_Engine.safeRequireChild(sh, "Auras")
+        if am and type(am.List) == "table" then
+            for _, a in ipairs(am.List) do
+                if type(a) == "table" and a.Id and not table.find(auraChoices, a.Id) then
+                    table.insert(auraChoices, a.Id)
+                end
+            end
+        end
+    end)
+
+    createToggle(cosmeticsSec, "Spoof Style", false, function(val)
+        SVB.SpoofStyleEnabled = (val == true)
+        if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
+    end)
+
+    createDropdown(cosmeticsSec, "Spoof Style Value", styleChoices, styleChoices[1], function(opt)
+        SVB.SpoofStyleValue = opt
+        if SVB.SpoofStyleEnabled and SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
+    end)
+
+    createToggle(cosmeticsSec, "Spoof Aura", false, function(val)
+        SVB.SpoofAuraEnabled = (val == true)
+        if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
+    end)
+
+    createDropdown(cosmeticsSec, "Spoof Aura Value", auraChoices, auraChoices[1], function(opt)
+        SVB.SpoofAuraValue = opt
+        if SVB.SpoofAuraEnabled and SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
+    end)
+
+    createToggle(cosmeticsSec, "Spoof Title", false, function(val)
+        SVB.SpoofTitleEnabled = (val == true)
+        if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
+    end)
+
+    createTextInputRow(cosmeticsSec, "Title Text", "e.g. GRANDMASTER, PRO", "GRANDMASTER", function(txt)
+        local cleaned = trimStr(txt)
+        SVB.SpoofTitleValue = (cleaned ~= "") and cleaned or "GRANDMASTER"
+        if SVB.SpoofTitleEnabled and SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
     end)
 end)()
 
@@ -9017,13 +10309,6 @@ end)()
         end
     end
     State.updateClientTelemetryUI = updateClientTelemetryUI
-    createButton(clientSec, "Unload Script", function()
-        if State.unloadWholeScript then
-            pcall(State.unloadWholeScript)
-        elseif State.unloadSVB then
-            pcall(State.unloadSVB)
-        end
-    end)
 
     -- 3. Server Management & Utilities Section Box (Matches Reference Screenshot IMG_20261102_181842_417ae9f4.jpg)
     local serverSec = UI.createSectionBox(SettingsTab, "Server")
@@ -10423,7 +11708,14 @@ end)()
         elseif type(updateLightingEnvironment) == "function" then
             updateLightingEnvironment()
         end
-        if SVB_Engine and SVB_Engine.syncAllHooks then pcall(SVB_Engine.syncAllHooks) end
+        if SVB_Engine then
+            if SVB_Engine.syncAllHooks then pcall(SVB_Engine.syncAllHooks) end
+            if SVB_Engine.syncClientFxHooks then pcall(SVB_Engine.syncClientFxHooks) end
+            if SVB_Engine.syncUnlockAllCosmetics then pcall(SVB_Engine.syncUnlockAllCosmetics) end
+            if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
+            if SVB.SilentAim and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
+            if not SVB.CustomBallTrail and SVB_Engine.cleanupCustomBallTrail then pcall(SVB_Engine.cleanupCustomBallTrail) end
+        end
         if State.applySelfChams then State.applySelfChams() end
         if State.applyLegTrails then State.applyLegTrails() end
         if State.applyToolVisuals then State.applyToolVisuals() end
@@ -10548,8 +11840,8 @@ end)()
     end)
 
     do
-        local PRIMARY_LOADER_URL = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
-        local FALLBACK_LOADER_URL = "https://flowauth.net/v1/loaders/CoreLoader.lua"
+        local PRIMARY_LOADER_URL = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Slap-volleyball.lua"
+        local FALLBACK_LOADER_URL = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Loader.lua"
         local savedAutoLoadRaw = trimStr(safeReadFile(AUTO_LOAD_TELEPORT_FILE) or "")
         local initialAutoLoad = (savedAutoLoadRaw == "true" or savedAutoLoadRaw == "1")
         ConfigState.AutoLoadScript = initialAutoLoad
@@ -10644,6 +11936,8 @@ end)()
                     if type(src) == "string" and #src > 100 then
                         local fn = loadstring(src)
                         if type(fn) == "function" then
+                            if type(g) == "table" then g.FatalityWtf_AutoLoad = true end
+                            if type(_G) == "table" then _G.FatalityWtf_AutoLoad = true end
                             pcall(fn)
                         end
                     end
@@ -10660,14 +11954,11 @@ end)()
         end
 
         pcall(function()
-            local conn = State.trackConnection(LocalPlayer.OnTeleport:Connect(function(tpState)
+            State.trackConnection(LocalPlayer.OnTeleport:Connect(function(tpState)
                 if ConfigState.AutoLoadScript and (tpState == nil or tpState == Enum.TeleportState.Started or tpState == Enum.TeleportState.InProgress) then
                     armAutoLoadQueue(false)
                 end
             end))
-            if State.trackConnection then
-                State.trackConnection(conn)
-            end
         end)
 
         createToggle(SettingsTab, "AutoLoad", initialAutoLoad, function(val)
@@ -10859,7 +12150,10 @@ end)()
             local char = LocalPlayer and LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             if hum then
-                hum.WalkSpeed = State.defaultWalkSpeed or 16
+                hum.WalkSpeed = (SVB_Ctx and SVB_Ctx.origPlayerCaps and SVB_Ctx.origPlayerCaps.WalkSpeed)
+                    or (SVB_Ctx and SVB_Ctx.origCache and SVB_Ctx.origCache.WalkSpeed)
+                    or State.defaultWalkSpeed
+                    or 26.785714285714285
                 hum.JumpPower = State.defaultJumpPower or 50
                 if State.antiAimSavedAutoRotate ~= nil then
                     hum.AutoRotate = State.antiAimSavedAutoRotate
@@ -11584,29 +12878,7 @@ do
             end
         end
 
-        -- Classic Single-Toggle Aimbot Lock-In (Frame-rate independent exponential smoothing + horizontal character tracking)
-        if false and ConfigState.Aimbot then
-            local target = nil
-            State.cachedAimTarget = target
-            if target and target.Parent then
-                local targetPos = target.Position
-                local camGoal = CFrame.new(camera.CFrame.Position, targetPos)
-                local rawSmooth = math.clamp(ConfigState.Smoothness or 0.9, 0.05, 1)
-                local expFactor = (rawSmooth >= 0.98) and 1 or math.clamp(1 - math.exp(-(rawSmooth * 34) * safeDt), rawSmooth * 0.5, 1)
-                camera.CFrame = camera.CFrame:Lerp(camGoal, expFactor)
-
-                -- Rotate LocalPlayer's Character horizontally toward the locked target so your character aims with your screen!
-                if myHRP and not ConfigState.Spinbot and not State.orbitingPlayerName then
-                    local myPos = myHRP.Position
-                    local flatTarget = Vector3.new(targetPos.X, myPos.Y, targetPos.Z)
-                    if (flatTarget - myPos).Magnitude > 0.05 then
-                        myHRP.CFrame = CFrame.new(myPos, flatTarget)
-                    end
-                end
-            end
-        else
-            State.cachedAimTarget = nil
-        end
+        State.cachedAimTarget = nil
 
         -- Screen Resolution Stretch (Runs at RenderPriority.Camera + 1; never writes custom fields onto Camera userdata!)
         if ConfigState.ResolutionEnabled then
@@ -11814,82 +13086,60 @@ do
 end
 
 --------------------------------------------------------------------------------
--- 15. ANIMATED INTRO BOOT SEQUENCE ("Fatality.wtf") -> MAIN HUB LAUNCH
+-- 15. INSTANT HUB LAUNCH (LOADING SCREEN REMOVED)
 --------------------------------------------------------------------------------
-task.spawn(function()
-    if UI.LoaderCard then
-        local stages = {
-            { pct = 18, badge = "STAGE 1 / 6  ·  BOOT",     status = "Starting Fatality.wtf...",      detail = "Warming up runtime environment & asset caches..." },
-            { pct = 36, badge = "STAGE 2 / 6  ·  SERVICES", status = "Binding Roblox services...",    detail = "Resolving ReplicatedStorage, Remotes & Physics..." },
-            { pct = 55, badge = "STAGE 3 / 6  ·  COURT",    status = "Calibrating volleyball physics...", detail = "Sweet spot 49.5y, court bounds & trajectory solver..." },
-            { pct = 74, badge = "STAGE 4 / 6  ·  OFFENSE",  status = "Arming Silent Aim & Hitbox...", detail = "Spike curl, TeamCombo sync & per-action reach..." },
-            { pct = 90, badge = "STAGE 5 / 6  ·  AI",       status = "Initializing Automation AI...",   detail = "Aggressive, Balanced & Defensive playstyles..." },
-            { pct = 100, badge = "STAGE 6 / 6  ·  READY",   status = "Slap Volleyball Ready!",        detail = "Launching Fatality.wtf Main Hub..." },
-        }
+if UI.LoaderCard then
+    UI.LoaderCard.Visible = false
+end
+if not (State.Unloaded or State.unloaded) then
+    launchMainHub()
+end
+end)
 
-        UI.LoaderCard.Visible = true
-        UI.LoaderCard.BackgroundTransparency = 1
-        if UI.LoaderScale then UI.LoaderScale.Scale = 0.86 end
-        if UI.LoaderStroke then UI.LoaderStroke.Transparency = 1 end
-        if UI.LoaderTopBar then UI.LoaderTopBar.BackgroundTransparency = 1 end
-        if UI.LoaderStageBadge then UI.LoaderStageBadge.TextTransparency = 1; UI.LoaderStageBadge.BackgroundTransparency = 1 end
-        if UI.LoaderTitle then UI.LoaderTitle.TextTransparency = 1 end
-        if UI.LoaderStatus then UI.LoaderStatus.TextTransparency = 1 end
-        if UI.LoaderSubDetail then UI.LoaderSubDetail.TextTransparency = 1 end
-        if UI.LoaderBarBg then UI.LoaderBarBg.BackgroundTransparency = 1 end
-        if UI.LoaderPercent then UI.LoaderPercent.TextTransparency = 1 end
-        if UI.LoaderFooterHint then UI.LoaderFooterHint.TextTransparency = 1 end
-        if UI.EmblemOuterStroke then UI.EmblemOuterStroke.Transparency = 1 end
-        if UI.EmblemInnerStroke then UI.EmblemInnerStroke.Transparency = 1 end
-        if UI.EmblemCore then UI.EmblemCore.BackgroundTransparency = 1 end
+end
 
-        tween(UI.LoaderCard, SmoothTween, { BackgroundTransparency = 0.04 })
-        if UI.LoaderScale then tween(UI.LoaderScale, SpringTween, { Scale = getResponsiveScale() }) end
-        if UI.LoaderStroke then tween(UI.LoaderStroke, SmoothTween, { Transparency = 0.08 }) end
-        if UI.LoaderTopBar then tween(UI.LoaderTopBar, SmoothTween, { BackgroundTransparency = 0 }) end
-        if UI.LoaderStageBadge then tween(UI.LoaderStageBadge, SmoothTween, { TextTransparency = 0, BackgroundTransparency = 0.15 }) end
-        if UI.LoaderTitle then tween(UI.LoaderTitle, SmoothTween, { TextTransparency = 0 }) end
-        if UI.LoaderStatus then tween(UI.LoaderStatus, SmoothTween, { TextTransparency = 0 }) end
-        if UI.LoaderSubDetail then tween(UI.LoaderSubDetail, SmoothTween, { TextTransparency = 0 }) end
-        if UI.LoaderBarBg then tween(UI.LoaderBarBg, SmoothTween, { BackgroundTransparency = 0.15 }) end
-        if UI.LoaderPercent then tween(UI.LoaderPercent, SmoothTween, { TextTransparency = 0 }) end
-        if UI.LoaderFooterHint then tween(UI.LoaderFooterHint, SmoothTween, { TextTransparency = 0 }) end
-        if UI.EmblemOuterStroke then tween(UI.EmblemOuterStroke, SmoothTween, { Transparency = 0.05 }) end
-        if UI.EmblemInnerStroke then tween(UI.EmblemInnerStroke, SmoothTween, { Transparency = 0.2 }) end
-        if UI.EmblemCore then tween(UI.EmblemCore, SmoothTween, { BackgroundTransparency = 0 }) end
-        task.wait(0.22)
-
-        for _, st in ipairs(stages) do
-            if State.Unloaded or State.unloaded then return end
-            if UI.LoaderStageBadge then UI.LoaderStageBadge.Text = st.badge end
-            if UI.LoaderStatus then UI.LoaderStatus.Text = st.status end
-            if UI.LoaderSubDetail then UI.LoaderSubDetail.Text = st.detail end
-            if UI.LoaderPercent then UI.LoaderPercent.Text = tostring(st.pct) .. "%" end
-            if UI.LoaderBarFill then
-                tween(UI.LoaderBarFill, FastTween, { Size = UDim2.fromScale(st.pct / 100, 1) })
-            end
-            task.wait(0.20)
+local __fEnv = (type(getgenv) == "function" and getgenv()) or _G
+if __fEnv.FatalityWtf_BypassIntroOnce or (type(_G) == "table" and _G.FatalityWtf_BypassIntroOnce) then
+    __fEnv.FatalityWtf_BypassIntroOnce = nil
+    if type(_G) == "table" then _G.FatalityWtf_BypassIntroOnce = nil end
+    __FatalityRunScriptBody()
+else
+    __fEnv.FatalityWtf_Mode = "game"
+    __fEnv.FatalityWtf_GameName = "Slap Volleyball"
+    __fEnv.FatalityWtf_GameIds = { [10769832216] = true }
+    __fEnv.FatalityWtf_PlaceIds = {
+        [129047269843989] = true,
+        [81668558039987] = true,
+        [126748773661371] = true,
+        [98609720829776] = true,
+        [75539250592215] = true,
+        [95710993513746] = true,
+    }
+    __fEnv.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    if type(_G) == "table" and _G ~= __fEnv then
+        _G.FatalityWtf_Mode = "game"
+        _G.FatalityWtf_GameName = "Slap Volleyball"
+        _G.FatalityWtf_GameIds = __fEnv.FatalityWtf_GameIds
+        _G.FatalityWtf_PlaceIds = __fEnv.FatalityWtf_PlaceIds
+        _G.FatalityWtf_OnLoadCallback = __FatalityRunScriptBody
+    end
+    local __introBase = "https://raw.githubusercontent.com/FeykHere/Fatality.wtf/main/Intro.wtf"
+    local __okI, __introFn = pcall(function()
+        local okGet, body = pcall(function()
+            return game:HttpGet(__introBase .. "?t=" .. tostring(os.time()))
+        end)
+        if not okGet or type(body) ~= "string" or #body < 100 then
+            body = game:HttpGet(__introBase)
         end
-
-        tween(UI.LoaderCard, SmoothTween, { BackgroundTransparency = 1 })
-        if UI.LoaderScale then tween(UI.LoaderScale, FastTween, { Scale = getResponsiveScale() * 0.92 }) end
-        if UI.LoaderStroke then tween(UI.LoaderStroke, FastTween, { Transparency = 1 }) end
-        if UI.LoaderTopBar then tween(UI.LoaderTopBar, FastTween, { BackgroundTransparency = 1 }) end
-        if UI.LoaderStageBadge then tween(UI.LoaderStageBadge, FastTween, { TextTransparency = 1, BackgroundTransparency = 1 }) end
-        if UI.LoaderTitle then tween(UI.LoaderTitle, FastTween, { TextTransparency = 1 }) end
-        if UI.LoaderStatus then tween(UI.LoaderStatus, FastTween, { TextTransparency = 1 }) end
-        if UI.LoaderSubDetail then tween(UI.LoaderSubDetail, FastTween, { TextTransparency = 1 }) end
-        if UI.LoaderBarBg then tween(UI.LoaderBarBg, FastTween, { BackgroundTransparency = 1 }) end
-        if UI.LoaderPercent then tween(UI.LoaderPercent, FastTween, { TextTransparency = 1 }) end
-        if UI.LoaderFooterHint then tween(UI.LoaderFooterHint, FastTween, { TextTransparency = 1 }) end
-        if UI.EmblemOuterStroke then tween(UI.EmblemOuterStroke, FastTween, { Transparency = 1 }) end
-        if UI.EmblemInnerStroke then tween(UI.EmblemInnerStroke, FastTween, { Transparency = 1 }) end
-        if UI.EmblemCore then tween(UI.EmblemCore, FastTween, { BackgroundTransparency = 1 }) end
-        task.wait(0.28)
-        UI.LoaderCard.Visible = false
+        return loadstring(body)
+    end)
+    if __okI and type(__introFn) == "function" then
+        local __okR, __errR = pcall(__introFn)
+        if not __okR then
+            warn("[fatality.wtf] Intro error:", __errR)
+            __FatalityRunScriptBody()
+        end
+    else
+        __FatalityRunScriptBody()
     end
-    if not (State.Unloaded or State.unloaded) then
-        launchMainHub()
-    end
-end)
-end)
+end
