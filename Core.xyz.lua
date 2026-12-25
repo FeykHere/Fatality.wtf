@@ -430,6 +430,18 @@ local ConfigState = {
     CrosshairPulse = false,
     CrosshairPulseSpeed = 4,
     CrosshairRainbow = false,
+    OffscreenArrows = false,
+    OffscreenArrowColor = Color3.fromRGB(255, 75, 95),
+    OffscreenArrowRadius = 150,
+    OffscreenArrowSize = 14,
+    Hitmarker = false,
+    HitmarkerColor = Color3.fromRGB(255, 255, 255),
+    HitmarkerKillColor = Color3.fromRGB(255, 65, 85),
+    HitmarkerFilter = "My Targets",
+    HitSound = false,
+    HitSoundPreset = "Gamesense",
+    HitSoundVolume = 0.8,
+    DamageIndicator = false,
     ResolutionEnabled = false,
     ResolutionPreset = "1280x960",
     CustomStretch = 0.75,
@@ -453,16 +465,32 @@ local ConfigState = {
     SelectedLimited = "None",
     -- Self Chams Suite
     SelfChams = false,
-    SelfChamsMaterial = "Lava",
-    SelfChamsFillColor = Color3.fromRGB(115, 95, 255),
+    SelfChamsMaterial = "Glass",
+    SelfChamsMode = "Auto (Clean Shader)",
+    SelfChamsOverlay = "Auto Preset",
+    SelfChamsPartTrans = 0.05,
+    SelfChamsFillColor = Color3.fromRGB(190, 235, 255),
     SelfChamsOutlineColor = Color3.fromRGB(255, 255, 255),
     SelfChamsCustomColor = false,
     SelfChamsFillTrans = 0.55,
-    SelfChamsOutlineTrans = 0,
+    SelfChamsOutlineTrans = 0.25,
+    SelfChamsStripTextures = true,
+    SelfChamsIncludeWeapons = true,
     SelfChamsRainbow = false,
     SelfChamsPulse = false,
     SelfChamsGlowRim = false,
     SelfChamsViewmodelArms = true,
+    -- Self Effects Suite
+    SelfEffects = false,
+    SelfEffectsColor1 = Color3.fromRGB(0, 235, 255),
+    SelfEffectsColor2 = Color3.fromRGB(140, 120, 255),
+    SelfEffectsSelected = {},
+    SelfEffectsScale = 1.0,
+    SelfEffectsSpeed = 1.0,
+    SelfEffectsTransparency = 0.1,
+    SelfEffectsRainbow = false,
+    SelfEffectsPulse = false,
+    SelfEffectsHideFP = true,
     -- Leg Trail Suite
     LegTrailEnabled = false,
     LeftLegTrailStart = Color3.fromRGB(105, 85, 255),
@@ -480,6 +508,7 @@ local ConfigState = {
     ToolMaterial = "SmoothPlastic",
     ToolTransparency = 0,
     RainbowTool = false,
+    ToolStripTextures = false,
     ToolSkinTexture = "None",
     ToolChams = false,
     ToolChamsColor = Color3.fromRGB(255, 255, 255),
@@ -505,7 +534,13 @@ local ConfigState = {
     -- Skybox & Catalog Search Suite
     SkyboxEnabled = false,
     SkyboxPreset = "Galaxy",
+    SkyboxHorizonBlend = true,
     SkyboxClearAtmos = false,
+    SkyboxCelestialBodies = false,
+    SkyboxStarCount = 3000,
+    SkyboxYaw = 0,
+    SkyboxAutoSpin = false,
+    SkyboxSpinSpeed = 4,
     CustomSkyDecalId = "",
     SkySearchQuery = "",
     -- Lighting Controller Suite
@@ -663,9 +698,12 @@ local State = {
     limitedLoadToken = 0,
     stealLoadToken = 0,
     selfChamsCache = setmetatable({}, { __mode = "k" }),
+    selfChamsMiscCache = setmetatable({}, { __mode = "k" }),
     toolVisualsCache = setmetatable({}, { __mode = "k" }),
     clearedAtmosphereCache = setmetatable({}, { __mode = "k" }),
     suppressedSkyInstances = {},
+    skyboxDynamicYaw = 0,
+    visualSuitesDirty = false,
     lowGraphicsCache = setmetatable({}, { __mode = "k" }),
     defaultUseJumpPower = nil,
     trackedConnections = {},
@@ -12269,47 +12307,71 @@ end)()
     local selfChamsHighlight = Instance.new("Highlight")
     selfChamsHighlight.Name = "CoreXyz_SelfChamsHighlight"
     selfChamsHighlight.Enabled = false
-    selfChamsHighlight.FillColor = ConfigState.SelfChamsFillColor or Color3.fromRGB(115, 95, 255)
+    selfChamsHighlight.FillColor = ConfigState.SelfChamsFillColor or Color3.fromRGB(190, 235, 255)
     selfChamsHighlight.OutlineColor = ConfigState.SelfChamsOutlineColor or Color3.fromRGB(255, 255, 255)
     selfChamsHighlight.FillTransparency = ConfigState.SelfChamsFillTrans or 0.55
-    selfChamsHighlight.OutlineTransparency = ConfigState.SelfChamsOutlineTrans or 0
+    selfChamsHighlight.OutlineTransparency = ConfigState.SelfChamsOutlineTrans or 0.25
     selfChamsHighlight.Parent = UI.HighlightContainer
     UI.SelfChamsHighlight = selfChamsHighlight
 
     local viewmodelArmHighlight = Instance.new("Highlight")
     viewmodelArmHighlight.Name = "CoreXyz_ViewmodelArmChamsHighlight"
     viewmodelArmHighlight.Enabled = false
-    viewmodelArmHighlight.FillColor = ConfigState.SelfChamsFillColor or Color3.fromRGB(115, 95, 255)
+    viewmodelArmHighlight.FillColor = ConfigState.SelfChamsFillColor or Color3.fromRGB(190, 235, 255)
     viewmodelArmHighlight.OutlineColor = ConfigState.SelfChamsOutlineColor or Color3.fromRGB(255, 255, 255)
     viewmodelArmHighlight.FillTransparency = ConfigState.SelfChamsFillTrans or 0.55
-    viewmodelArmHighlight.OutlineTransparency = ConfigState.SelfChamsOutlineTrans or 0
+    viewmodelArmHighlight.OutlineTransparency = ConfigState.SelfChamsOutlineTrans or 0.25
     viewmodelArmHighlight.Parent = UI.HighlightContainer
     UI.ViewmodelArmChamsHighlight = viewmodelArmHighlight
 
+    local selfSAStash = Instance.new("Folder")
+    selfSAStash.Name = "CoreXyz_SelfSAStash"
+    local selfStrippedSAs = {}
+
+    local FORCEFIELD_OVERLAY_MAP = {
+        ["None"]      = "",
+        ["Lightning"] = "rbxassetid://247707592",
+        ["Energy"]    = "rbxassetid://12734767170",
+        ["Water"]     = "rbxassetid://12734728683",
+        ["Scanning"]  = "rbxassetid://5843010904",
+        ["Hexagon"]   = "rbxassetid://6175083785",
+        ["Honeycomb"] = "rbxassetid://179898251",
+        ["Web"]       = "rbxassetid://2179243880",
+        ["Diamonds"]  = "rbxassetid://152488830",
+        ["Scratch"]   = "rbxassetid://6248583558",
+    }
+
     local CHAMS_MATERIAL_PRESETS = {
-        ["None"]         = { Mat = nil,                          Ref = 0.00, Tint = nil },
-        ["Plastic"]      = { Mat = Enum.Material.Plastic,        Ref = 0.00, Tint = nil },
-        ["Metal"]        = { Mat = Enum.Material.Metal,          Ref = 0.35, Tint = Color3.fromRGB(190, 200, 212) },
-        ["Aura"]         = { Mat = Enum.Material.ForceField,     Ref = 0.15, Tint = Color3.fromRGB(130, 105, 255) },
-        ["Neon"]         = { Mat = Enum.Material.Neon,           Ref = 0.00, Tint = nil },
-        ["Flat"]         = { Mat = Enum.Material.SmoothPlastic,  Ref = 0.00, Tint = nil },
-        ["Chrome"]       = { Mat = Enum.Material.Glass,          Ref = 0.88, Tint = Color3.fromRGB(225, 232, 245) },
-        ["Liquid Metal"] = { Mat = Enum.Material.Glass,          Ref = 0.96, Tint = Color3.fromRGB(205, 218, 240) },
-        ["Gold"]         = { Mat = Enum.Material.Foil,           Ref = 0.68, Tint = Color3.fromRGB(255, 200, 55) },
-        ["Diamond"]      = { Mat = Enum.Material.Glass,          Ref = 0.62, Tint = Color3.fromRGB(135, 235, 255) },
-        ["Glass"]        = { Mat = Enum.Material.Glass,          Ref = 0.38, Tint = nil },
-        ["Ice"]          = { Mat = Enum.Material.Ice,            Ref = 0.45, Tint = Color3.fromRGB(150, 225, 255) },
-        ["Obsidian"]     = { Mat = Enum.Material.Granite,        Ref = 0.42, Tint = Color3.fromRGB(36, 28, 54) },
-        ["Lava"]         = { Mat = Enum.Material.CrackedLava,    Ref = 0.05, Tint = Color3.fromRGB(255, 85, 30) },
-        ["Plasma"]       = { Mat = Enum.Material.ForceField,     Ref = 0.25, Tint = Color3.fromRGB(235, 70, 255) },
-        ["Toxic"]        = { Mat = Enum.Material.Neon,           Ref = 0.10, Tint = Color3.fromRGB(75, 255, 110) },
-        ["Ropes"]        = { Mat = Enum.Material.Fabric,         Ref = 0.05, Tint = nil },
-        ["Rainbow"]      = { Mat = Enum.Material.Neon,           Ref = 0.20, Tint = nil },
-        ["Holographic"]  = { Mat = Enum.Material.ForceField,     Ref = 0.58, Tint = Color3.fromRGB(95, 225, 255) },
-        ["Galaxy"]       = { Mat = Enum.Material.ForceField,     Ref = 0.35, Tint = Color3.fromRGB(115, 70, 245) },
-        ["Matrix"]       = { Mat = Enum.Material.Neon,           Ref = 0.15, Tint = Color3.fromRGB(40, 255, 120) },
-        ["Pearl"]        = { Mat = Enum.Material.Glass,          Ref = 0.64, Tint = Color3.fromRGB(245, 235, 255) },
-        ["Glossy"]       = { Mat = Enum.Material.SmoothPlastic,  Ref = 0.76, Tint = nil },
+        ["None"]             = { Mat = nil,                          Ref = 0.00, DefTrans = 0.00, CleanShader = false, Tint = nil },
+        ["Glass"]            = { Mat = Enum.Material.ForceField,     Ref = 0.25, DefTrans = 0.05, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(190, 235, 255) },
+        ["Refractive Glass"] = { Mat = Enum.Material.Glass,          Ref = 0.35, DefTrans = 0.50, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(195, 235, 255) },
+        ["Frosted Glass"]    = { Mat = Enum.Material.Ice,            Ref = 0.25, DefTrans = 0.35, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(205, 240, 255) },
+        ["Crystal Fresnel"]  = { Mat = Enum.Material.ForceField,     Ref = 0.65, DefTrans = 0.14, CleanShader = true,  Overlay = "Diamonds",  Tint = Color3.fromRGB(150, 245, 255) },
+        ["Lightning Force"]  = { Mat = Enum.Material.ForceField,     Ref = 0.25, DefTrans = 0.05, CleanShader = true,  Overlay = "Lightning", Tint = Color3.fromRGB(125, 200, 255) },
+        ["Water Fresnel"]    = { Mat = Enum.Material.ForceField,     Ref = 0.35, DefTrans = 0.10, CleanShader = true,  Overlay = "Water",     Tint = Color3.fromRGB(95, 220, 255) },
+        ["Energy Web"]       = { Mat = Enum.Material.ForceField,     Ref = 0.30, DefTrans = 0.08, CleanShader = true,  Overlay = "Energy",    Tint = Color3.fromRGB(185, 110, 255) },
+        ["Scanning Grid"]    = { Mat = Enum.Material.ForceField,     Ref = 0.20, DefTrans = 0.08, CleanShader = true,  Overlay = "Scanning",  Tint = Color3.fromRGB(90, 255, 185) },
+        ["Chrome"]           = { Mat = Enum.Material.Glass,          Ref = 0.88, DefTrans = 0.04, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(225, 232, 245) },
+        ["Liquid Metal"]     = { Mat = Enum.Material.Glass,          Ref = 0.96, DefTrans = 0.02, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(205, 218, 240) },
+        ["Diamond"]          = { Mat = Enum.Material.Glass,          Ref = 0.62, DefTrans = 0.38, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(135, 235, 255) },
+        ["Pearl"]            = { Mat = Enum.Material.Glass,          Ref = 0.64, DefTrans = 0.22, CleanShader = true,  Overlay = nil,         Tint = Color3.fromRGB(245, 235, 255) },
+        ["Aura"]             = { Mat = Enum.Material.ForceField,     Ref = 0.15, DefTrans = 0.12, CleanShader = true,  Overlay = "Hexagon",   Tint = Color3.fromRGB(130, 105, 255) },
+        ["Neon"]             = { Mat = Enum.Material.Neon,           Ref = 0.00, DefTrans = 0.00, CleanShader = false, Tint = nil },
+        ["Lava"]             = { Mat = Enum.Material.CrackedLava,    Ref = 0.05, DefTrans = 0.00, CleanShader = false, Tint = Color3.fromRGB(255, 85, 30) },
+        ["Ice"]              = { Mat = Enum.Material.Ice,            Ref = 0.45, DefTrans = 0.15, CleanShader = true,  Tint = Color3.fromRGB(150, 225, 255) },
+        ["Obsidian"]         = { Mat = Enum.Material.Granite,        Ref = 0.42, DefTrans = 0.00, CleanShader = false, Tint = Color3.fromRGB(36, 28, 54) },
+        ["Gold"]             = { Mat = Enum.Material.Foil,           Ref = 0.68, DefTrans = 0.00, CleanShader = true,  Tint = Color3.fromRGB(255, 200, 55) },
+        ["Plasma"]           = { Mat = Enum.Material.ForceField,     Ref = 0.25, DefTrans = 0.10, CleanShader = true,  Overlay = "Energy",    Tint = Color3.fromRGB(235, 70, 255) },
+        ["Toxic"]            = { Mat = Enum.Material.Neon,           Ref = 0.10, DefTrans = 0.00, CleanShader = false, Tint = Color3.fromRGB(75, 255, 110) },
+        ["Holographic"]      = { Mat = Enum.Material.ForceField,     Ref = 0.58, DefTrans = 0.18, CleanShader = true,  Overlay = "Scanning",  Tint = Color3.fromRGB(95, 225, 255) },
+        ["Galaxy"]           = { Mat = Enum.Material.ForceField,     Ref = 0.35, DefTrans = 0.10, CleanShader = true,  Overlay = "Diamonds",  Tint = Color3.fromRGB(115, 70, 245) },
+        ["Matrix"]           = { Mat = Enum.Material.Neon,           Ref = 0.15, DefTrans = 0.00, CleanShader = false, Tint = Color3.fromRGB(40, 255, 120) },
+        ["Metal"]            = { Mat = Enum.Material.Metal,          Ref = 0.35, DefTrans = 0.00, CleanShader = false, Tint = Color3.fromRGB(190, 200, 212) },
+        ["Flat"]             = { Mat = Enum.Material.SmoothPlastic,  Ref = 0.00, DefTrans = 0.00, CleanShader = false, Tint = nil },
+        ["Plastic"]          = { Mat = Enum.Material.Plastic,        Ref = 0.00, DefTrans = 0.00, CleanShader = false, Tint = nil },
+        ["Ropes"]            = { Mat = Enum.Material.Fabric,         Ref = 0.05, DefTrans = 0.00, CleanShader = false, Tint = nil },
+        ["Glossy"]           = { Mat = Enum.Material.SmoothPlastic,  Ref = 0.76, DefTrans = 0.00, CleanShader = true,  Tint = nil },
+        ["Rainbow"]          = { Mat = Enum.Material.Neon,           Ref = 0.20, DefTrans = 0.00, CleanShader = false, Tint = nil },
     }
 
     local function isInternalCoreXyzName(name)
@@ -12440,12 +12502,48 @@ end)()
     local function restoreSelfChamsPartEntry(part, orig)
         if part and part.Parent and orig then
             pcall(function()
-                part.Material = orig.Material
-                part.Color = orig.Color
-                part.Reflectance = orig.Reflectance
+                if orig.Material ~= nil then part.Material = orig.Material end
+                if orig.Color ~= nil then part.Color = orig.Color end
+                if orig.Reflectance ~= nil then part.Reflectance = orig.Reflectance end
+                if orig.Transparency ~= nil then part.Transparency = orig.Transparency end
+                if orig.TextureID ~= nil and part:IsA("MeshPart") then
+                    pcall(function() part.TextureID = orig.TextureID end)
+                end
             end)
         end
         State.selfChamsCache[part] = nil
+    end
+
+    local function restoreSelfChamsMiscEntry(inst, orig)
+        local miscCache = State.selfChamsMiscCache
+        if inst and inst.Parent and orig then
+            pcall(function()
+                if orig.Kind == "Shirt" then
+                    inst.ShirtTemplate = orig.ShirtTemplate
+                elseif orig.Kind == "Pants" then
+                    inst.PantsTemplate = orig.PantsTemplate
+                elseif orig.Kind == "ShirtGraphic" then
+                    inst.Graphic = orig.Graphic
+                elseif orig.Kind == "Decal" then
+                    inst.Transparency = orig.Transparency
+                elseif orig.Kind == "SpecialMesh" then
+                    inst.TextureId = orig.TextureId
+                    if orig.VertexColor ~= nil then
+                        inst.VertexColor = orig.VertexColor
+                    end
+                elseif orig.Kind == "BodyColors" then
+                    inst.HeadColor3 = orig.HeadColor3
+                    inst.LeftArmColor3 = orig.LeftArmColor3
+                    inst.RightArmColor3 = orig.RightArmColor3
+                    inst.LeftLegColor3 = orig.LeftLegColor3
+                    inst.RightLegColor3 = orig.RightLegColor3
+                    inst.TorsoColor3 = orig.TorsoColor3
+                end
+            end)
+        end
+        if miscCache then
+            miscCache[inst] = nil
+        end
     end
 
     local function restoreSelfChamsParts()
@@ -12453,6 +12551,20 @@ end)()
             restoreSelfChamsPartEntry(part, orig)
         end
         table.clear(State.selfChamsCache)
+        if State.selfChamsMiscCache then
+            for inst, orig in pairs(State.selfChamsMiscCache) do
+                restoreSelfChamsMiscEntry(inst, orig)
+            end
+            table.clear(State.selfChamsMiscCache)
+        end
+        for sa, origParent in pairs(selfStrippedSAs) do
+            if origParent and origParent:IsDescendantOf(game) then
+                pcall(function() sa.Parent = origParent end)
+            else
+                pcall(function() sa:Destroy() end)
+            end
+        end
+        table.clear(selfStrippedSAs)
     end
 
     local function applySelfChams(overrideColor, pulseOffset)
@@ -12466,62 +12578,309 @@ end)()
             return
         end
 
-        local matName = ConfigState.SelfChamsMaterial or "Lava"
-        local preset = CHAMS_MATERIAL_PRESETS[matName] or CHAMS_MATERIAL_PRESETS["Lava"]
-        local fillCol = overrideColor or ConfigState.SelfChamsFillColor or Color3.fromRGB(115, 95, 255)
+        if not State.selfChamsMiscCache then
+            State.selfChamsMiscCache = setmetatable({}, { __mode = "k" })
+        end
+        local miscCache = State.selfChamsMiscCache
+
+        local matName = ConfigState.SelfChamsMaterial or "Glass"
+        local preset = CHAMS_MATERIAL_PRESETS[matName] or CHAMS_MATERIAL_PRESETS["Glass"]
+        local fillCol = overrideColor or ConfigState.SelfChamsFillColor or Color3.fromRGB(190, 235, 255)
         if not overrideColor and not ConfigState.SelfChamsCustomColor and preset and preset.Tint then
             fillCol = preset.Tint
         end
         local outCol = overrideColor or ConfigState.SelfChamsOutlineColor or Color3.fromRGB(255, 255, 255)
 
         local fillTrans = math.clamp((ConfigState.SelfChamsFillTrans or 0.55) + (pulseOffset or 0), 0, 1)
-        local outTrans = ConfigState.SelfChamsGlowRim and math.clamp(ConfigState.SelfChamsOutlineTrans or 0, 0, 1) or math.clamp((ConfigState.SelfChamsOutlineTrans or 0) + 0.35, 0, 1)
+        local baseOutTrans = tonumber(ConfigState.SelfChamsOutlineTrans) or 0.25
+        local outTrans = ConfigState.SelfChamsGlowRim and math.clamp(baseOutTrans, 0, 1) or math.clamp(baseOutTrans + 0.15, 0, 1)
 
-        selfChamsHighlight.Adornee = char
-        selfChamsHighlight.FillColor = fillCol
-        selfChamsHighlight.OutlineColor = outCol
-        selfChamsHighlight.FillTransparency = fillTrans
-        selfChamsHighlight.OutlineTransparency = outTrans
-        selfChamsHighlight.Enabled = true
+        local basePartTrans = (ConfigState.SelfChamsPartTrans ~= nil and tonumber(ConfigState.SelfChamsPartTrans))
+            or (preset and preset.DefTrans)
+            or 0
+        local effectivePartTrans = math.clamp(basePartTrans, 0, 0.95)
+        if ConfigState.SelfChamsPulse and pulseOffset and (preset.Mat == Enum.Material.ForceField or preset.Mat == Enum.Material.Glass) then
+            effectivePartTrans = math.clamp(effectivePartTrans + (pulseOffset * 0.25), 0.02, 0.95)
+        end
+
+        local renderMode = ConfigState.SelfChamsMode or "Auto (Clean Shader)"
+        local hlEnabled, hlFillT, hlOutT = false, fillTrans, outTrans
+        if renderMode == "Shader Only" then
+            hlEnabled = false
+        elseif renderMode == "Outline Glow" then
+            hlEnabled = true
+            hlFillT = 1.0
+            hlOutT = math.clamp(baseOutTrans, 0, 1)
+        elseif renderMode == "Shader + Fill" then
+            hlEnabled = true
+            hlFillT = fillTrans
+            hlOutT = outTrans
+        else -- "Auto (Clean Shader)"
+            if preset and preset.CleanShader then
+                if ConfigState.SelfChamsGlowRim then
+                    hlEnabled = true
+                    hlFillT = 1.0
+                    hlOutT = math.clamp(baseOutTrans, 0, 1)
+                else
+                    hlEnabled = false
+                end
+            else
+                hlEnabled = true
+                hlFillT = fillTrans
+                hlOutT = outTrans
+            end
+        end
+
+        if hlEnabled then
+            selfChamsHighlight.Adornee = char
+            selfChamsHighlight.FillColor = fillCol
+            selfChamsHighlight.OutlineColor = outCol
+            selfChamsHighlight.FillTransparency = hlFillT
+            selfChamsHighlight.OutlineTransparency = hlOutT
+            selfChamsHighlight.Enabled = true
+        else
+            selfChamsHighlight.Enabled = false
+            selfChamsHighlight.Adornee = nil
+        end
+
+        local stripTextures = (ConfigState.SelfChamsStripTextures ~= false)
+        local includeWeapons = (ConfigState.SelfChamsIncludeWeapons ~= false)
+        local toolSuiteActive = ConfigState.ToolVisuals or ConfigState.ToolChams or ConfigState.ToolGlow
+
+        local overlayChoice = ConfigState.SelfChamsOverlay or "Auto Preset"
+        local overlayTex = ""
+        if overlayChoice == "None" then
+            overlayTex = ""
+        elseif overlayChoice ~= "Auto Preset" then
+            overlayTex = FORCEFIELD_OVERLAY_MAP[overlayChoice] or ""
+        elseif preset and preset.Overlay then
+            overlayTex = FORCEFIELD_OVERLAY_MAP[preset.Overlay] or ""
+        end
 
         local activeParts = {}
+        local activePartSet = {}
+        local activeMisc = {}
+
         local function shadeSelfPart(desc)
             if desc:IsA("BasePart") and desc.Name ~= "HumanoidRootPart" then
+                local existing = State.selfChamsCache[desc]
+                local origTrans = existing and existing.Transparency or desc.Transparency
+                if origTrans >= 0.98 then
+                    return
+                end
                 activeParts[desc] = true
-                if State.selfChamsCache[desc] == nil then
-                    State.selfChamsCache[desc] = {
+                activePartSet[desc] = true
+                if existing == nil then
+                    local cachedTexId = nil
+                    if desc:IsA("MeshPart") then
+                        pcall(function() cachedTexId = desc.TextureID end)
+                    end
+                    existing = {
                         Material = desc.Material,
                         Color = desc.Color,
                         Reflectance = desc.Reflectance,
+                        Transparency = origTrans,
+                        TextureID = cachedTexId,
                     }
+                    State.selfChamsCache[desc] = existing
                 end
                 pcall(function()
                     if preset and preset.Mat then
                         desc.Material = preset.Mat
                     else
-                        desc.Material = State.selfChamsCache[desc].Material
+                        desc.Material = existing.Material
                     end
                     desc.Reflectance = (preset and preset.Ref) or 0
                     desc.Color = fillCol
+                    if (preset and preset.Mat) or effectivePartTrans > 0 then
+                        desc.Transparency = effectivePartTrans
+                    else
+                        desc.Transparency = existing.Transparency
+                    end
+                    if desc:IsA("MeshPart") then
+                        if overlayTex ~= "" then
+                            pcall(function() desc.TextureID = overlayTex end)
+                        elseif stripTextures then
+                            pcall(function() desc.TextureID = "" end)
+                        elseif existing.TextureID ~= nil then
+                            pcall(function() desc.TextureID = existing.TextureID end)
+                        end
+                    end
                 end)
             end
         end
 
-        for _, desc in ipairs(char:GetDescendants()) do
-            shadeSelfPart(desc)
+        local function shadeSelfMisc(desc)
+            if desc:IsA("Shirt") then
+                if stripTextures then
+                    activeMisc[desc] = true
+                    if miscCache[desc] == nil then
+                        miscCache[desc] = { Kind = "Shirt", ShirtTemplate = desc.ShirtTemplate }
+                    end
+                    pcall(function() desc.ShirtTemplate = "" end)
+                end
+            elseif desc:IsA("Pants") then
+                if stripTextures then
+                    activeMisc[desc] = true
+                    if miscCache[desc] == nil then
+                        miscCache[desc] = { Kind = "Pants", PantsTemplate = desc.PantsTemplate }
+                    end
+                    pcall(function() desc.PantsTemplate = "" end)
+                end
+            elseif desc:IsA("ShirtGraphic") then
+                if stripTextures then
+                    activeMisc[desc] = true
+                    if miscCache[desc] == nil then
+                        miscCache[desc] = { Kind = "ShirtGraphic", Graphic = desc.Graphic }
+                    end
+                    pcall(function() desc.Graphic = "" end)
+                end
+            elseif desc:IsA("BodyColors") then
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = {
+                        Kind = "BodyColors",
+                        HeadColor3 = desc.HeadColor3,
+                        LeftArmColor3 = desc.LeftArmColor3,
+                        RightArmColor3 = desc.RightArmColor3,
+                        LeftLegColor3 = desc.LeftLegColor3,
+                        RightLegColor3 = desc.RightLegColor3,
+                        TorsoColor3 = desc.TorsoColor3,
+                    }
+                end
+                pcall(function()
+                    desc.HeadColor3 = fillCol
+                    desc.LeftArmColor3 = fillCol
+                    desc.RightArmColor3 = fillCol
+                    desc.LeftLegColor3 = fillCol
+                    desc.RightLegColor3 = fillCol
+                    desc.TorsoColor3 = fillCol
+                end)
+            elseif desc:IsA("Decal") or desc:IsA("Texture") then
+                if stripTextures then
+                    activeMisc[desc] = true
+                    if miscCache[desc] == nil then
+                        miscCache[desc] = { Kind = "Decal", Transparency = desc.Transparency }
+                    end
+                    pcall(function() desc.Transparency = 1 end)
+                end
+            elseif desc:IsA("SpecialMesh") or desc.ClassName == "SpecialMesh" then
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = { Kind = "SpecialMesh", TextureId = desc.TextureId, VertexColor = desc.VertexColor }
+                end
+                pcall(function()
+                    if overlayTex ~= "" then
+                        desc.TextureId = overlayTex
+                    elseif stripTextures then
+                        desc.TextureId = ""
+                    elseif miscCache[desc].TextureId ~= nil then
+                        desc.TextureId = miscCache[desc].TextureId
+                    end
+                    if stripTextures or (preset and preset.CleanShader) then
+                        desc.VertexColor = Vector3.new(fillCol.R, fillCol.G, fillCol.B)
+                    elseif miscCache[desc].VertexColor ~= nil then
+                        desc.VertexColor = miscCache[desc].VertexColor
+                    end
+                end)
+            elseif desc:IsA("SurfaceAppearance") then
+                if stripTextures and desc.Parent and selfStrippedSAs[desc] == nil then
+                    selfStrippedSAs[desc] = desc.Parent
+                    pcall(function() desc.Parent = selfSAStash end)
+                end
+            end
+        end
+
+        for _, child in ipairs(char:GetChildren()) do
+            if not isInternalCoreXyzName(child.Name) then
+                local isGear = child:IsA("Accessory") or child:IsA("Hat")
+                local isTool = child:IsA("Tool") or child.ClassName == "Tool"
+                local isWeaponModel = false
+                if (not isGear) and (not isTool) and (child:IsA("Model") or child:IsA("Folder")) then
+                    local lname = string.lower(tostring(child.Name or ""))
+                    if lname ~= "head" and lname ~= "torso" and lname ~= "uppertorso" and lname ~= "lowertorso"
+                        and lname ~= "humanoidrootpart" and lname ~= "leftarm" and lname ~= "rightarm"
+                        and lname ~= "leftleg" and lname ~= "rightleg" and lname ~= "animate" and lname ~= "health" then
+                        if child:FindFirstChild("Handle") or child:FindFirstChild("Muzzle") or child:FindFirstChild("Barrel")
+                            or child:FindFirstChild("Receiver") or string.find(lname, "weapon", 1, true)
+                            or string.find(lname, "gun", 1, true) or string.find(lname, "knife", 1, true)
+                            or string.find(lname, "sword", 1, true) or string.find(lname, "blade", 1, true)
+                            or string.find(lname, "equipped", 1, true) then
+                            isWeaponModel = true
+                        end
+                    end
+                end
+
+                local skipChild = false
+                if isGear and not includeWeapons then
+                    skipChild = true
+                elseif (isTool or isWeaponModel) and ((not includeWeapons) or toolSuiteActive) then
+                    skipChild = true
+                end
+
+                if not skipChild then
+                    if child:IsA("BasePart") then
+                        shadeSelfPart(child)
+                        for _, sub in ipairs(child:GetChildren()) do
+                            if not isInternalCoreXyzName(sub.Name) then
+                                shadeSelfMisc(sub)
+                            end
+                        end
+                    else
+                        shadeSelfMisc(child)
+                        for _, desc in ipairs(child:GetDescendants()) do
+                            if not isInternalCoreXyzName(desc.Name) then
+                                if desc:IsA("BasePart") then
+                                    shadeSelfPart(desc)
+                                else
+                                    shadeSelfMisc(desc)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
         end
 
         if ConfigState.SelfChamsViewmodelArms ~= false then
             local vmArmParts, pureArmRoots = collectFirstPersonViewmodelArmTargets()
             for _, armPart in ipairs(vmArmParts) do
                 shadeSelfPart(armPart)
+                for _, sub in ipairs(armPart:GetChildren()) do
+                    if not isInternalCoreXyzName(sub.Name) then
+                        shadeSelfMisc(sub)
+                    end
+                end
             end
-            if pureArmRoots[1] then
+            if includeWeapons and not toolSuiteActive then
+                local vmRoots = findCameraViewmodelRoots()
+                for _, root in ipairs(vmRoots) do
+                    if root:IsA("BasePart") then
+                        shadeSelfPart(root)
+                        for _, sub in ipairs(root:GetChildren()) do
+                            if not isInternalCoreXyzName(sub.Name) then
+                                shadeSelfMisc(sub)
+                            end
+                        end
+                    else
+                        for _, desc in ipairs(root:GetDescendants()) do
+                            if not isInternalCoreXyzName(desc.Name) then
+                                if desc:IsA("BasePart") then
+                                    shadeSelfPart(desc)
+                                else
+                                    shadeSelfMisc(desc)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if hlEnabled and pureArmRoots[1] then
                 viewmodelArmHighlight.Adornee = pureArmRoots[1]
                 viewmodelArmHighlight.FillColor = fillCol
                 viewmodelArmHighlight.OutlineColor = outCol
-                viewmodelArmHighlight.FillTransparency = fillTrans
-                viewmodelArmHighlight.OutlineTransparency = outTrans
+                viewmodelArmHighlight.FillTransparency = hlFillT
+                viewmodelArmHighlight.OutlineTransparency = hlOutT
                 viewmodelArmHighlight.Enabled = true
             else
                 viewmodelArmHighlight.Enabled = false
@@ -12535,6 +12894,21 @@ end)()
         for cachedPart, orig in pairs(State.selfChamsCache) do
             if not activeParts[cachedPart] then
                 restoreSelfChamsPartEntry(cachedPart, orig)
+            end
+        end
+        for cachedMisc, orig in pairs(miscCache) do
+            if not activeMisc[cachedMisc] then
+                restoreSelfChamsMiscEntry(cachedMisc, orig)
+            end
+        end
+        for sa, origParent in pairs(selfStrippedSAs) do
+            if (not stripTextures) or (not activePartSet[origParent]) then
+                if origParent and origParent:IsDescendantOf(game) then
+                    pcall(function() sa.Parent = origParent end)
+                else
+                    pcall(function() sa:Destroy() end)
+                end
+                selfStrippedSAs[sa] = nil
             end
         end
     end
@@ -12688,6 +13062,10 @@ end)()
         ["White"]                  = "rbxassetid://108158379",
     }
 
+    local toolSAStash = Instance.new("Folder")
+    toolSAStash.Name = "CoreXyz_ToolSAStash"
+    local toolStrippedSAs = {}
+
     local function restoreToolVisualsEntry(inst, orig)
         if inst and inst.Parent and orig then
             pcall(function()
@@ -12701,6 +13079,9 @@ end)()
                 if orig.TextureId ~= nil then
                     pcall(function() inst.TextureId = orig.TextureId end)
                 end
+                if orig.VertexColor ~= nil then
+                    pcall(function() inst.VertexColor = orig.VertexColor end)
+                end
             end)
         end
         State.toolVisualsCache[inst] = nil
@@ -12711,6 +13092,14 @@ end)()
             restoreToolVisualsEntry(inst, orig)
         end
         table.clear(State.toolVisualsCache)
+        for sa, origParent in pairs(toolStrippedSAs) do
+            if origParent and origParent:IsDescendantOf(game) then
+                pcall(function() sa.Parent = origParent end)
+            else
+                pcall(function() sa:Destroy() end)
+            end
+        end
+        table.clear(toolStrippedSAs)
     end
 
     local CHARACTER_BODY_MODEL_IGNORE = {
@@ -12880,13 +13269,27 @@ end)()
         local toolCol = rainbowColor or ConfigState.ToolColor or Color3.fromRGB(115, 95, 255)
         local targetMat = TOOL_MATERIAL_MAP[ConfigState.ToolMaterial or "SmoothPlastic"] or Enum.Material.SmoothPlastic
         local targetTrans = math.clamp(ConfigState.ToolTransparency or 0, 0, 1)
+        if targetTrans == 0 then
+            if targetMat == Enum.Material.Glass then
+                targetTrans = 0.15
+            elseif targetMat == Enum.Material.ForceField then
+                targetTrans = 0.05
+            end
+        end
         local skinTex = TOOL_SKIN_TEXTURES[ConfigState.ToolSkinTexture or "None"] or ""
-        local targetRef = (targetMat == Enum.Material.Metal and 0.32) or (targetMat == Enum.Material.Foil and 0.55) or (targetMat == Enum.Material.Glass and 0.25) or nil
+        local stripTex = ConfigState.ToolStripTextures == true
+        local targetRef = (targetMat == Enum.Material.Metal and 0.35)
+            or (targetMat == Enum.Material.Foil and 0.55)
+            or (targetMat == Enum.Material.Glass and 0.42)
+            or (targetMat == Enum.Material.ForceField and 0.25)
+            or nil
 
         if ConfigState.ToolVisuals then
             local activeInstances = {}
+            local activePartSet = {}
             for _, desc in ipairs(parts) do
                 activeInstances[desc] = true
+                activePartSet[desc] = true
                 if State.toolVisualsCache[desc] == nil then
                     local cachedTexId = nil
                     if desc:IsA("MeshPart") then
@@ -12912,27 +13315,69 @@ end)()
                     if desc:IsA("MeshPart") then
                         if skinTex ~= "" then
                             pcall(function() desc.TextureID = skinTex end)
+                        elseif stripTex then
+                            pcall(function() desc.TextureID = "" end)
                         elseif State.toolVisualsCache[desc].TextureID ~= nil then
                             pcall(function() desc.TextureID = State.toolVisualsCache[desc].TextureID end)
                         end
                     end
                 end)
+
+                if stripTex then
+                    for _, sub in ipairs(desc:GetChildren()) do
+                        if sub:IsA("Decal") or sub:IsA("Texture") then
+                            activeInstances[sub] = true
+                            if State.toolVisualsCache[sub] == nil then
+                                State.toolVisualsCache[sub] = { Transparency = sub.Transparency }
+                            end
+                            pcall(function() sub.Transparency = 1 end)
+                        elseif sub:IsA("SurfaceAppearance") then
+                            if toolStrippedSAs[sub] == nil then
+                                toolStrippedSAs[sub] = desc
+                                pcall(function() sub.Parent = toolSAStash end)
+                            end
+                        end
+                    end
+                end
+            end
+
+            for sa, origParent in pairs(toolStrippedSAs) do
+                if (not stripTex) or (not activePartSet[origParent]) then
+                    if origParent and origParent:IsDescendantOf(game) then
+                        pcall(function() sa.Parent = origParent end)
+                    else
+                        pcall(function() sa:Destroy() end)
+                    end
+                    toolStrippedSAs[sa] = nil
+                end
             end
 
             for _, mesh in ipairs(meshes) do
                 activeInstances[mesh] = true
                 if State.toolVisualsCache[mesh] == nil then
                     local cachedMeshTex = nil
-                    pcall(function() cachedMeshTex = mesh.TextureId end)
+                    local cachedVCol = nil
+                    pcall(function()
+                        cachedMeshTex = mesh.TextureId
+                        cachedVCol = mesh.VertexColor
+                    end)
                     State.toolVisualsCache[mesh] = {
                         TextureId = cachedMeshTex,
+                        VertexColor = cachedVCol,
                     }
                 end
                 pcall(function()
                     if skinTex ~= "" then
                         mesh.TextureId = skinTex
+                    elseif stripTex then
+                        mesh.TextureId = ""
                     elseif State.toolVisualsCache[mesh].TextureId ~= nil then
                         mesh.TextureId = State.toolVisualsCache[mesh].TextureId
+                    end
+                    if stripTex or skinTex ~= "" or targetMat == Enum.Material.ForceField or targetMat == Enum.Material.Glass then
+                        mesh.VertexColor = Vector3.new(toolCol.R, toolCol.G, toolCol.B)
+                    elseif State.toolVisualsCache[mesh].VertexColor ~= nil then
+                        mesh.VertexColor = State.toolVisualsCache[mesh].VertexColor
                     end
                 end)
             end
@@ -12946,8 +13391,8 @@ end)()
             restoreToolVisualsParts()
         end
 
-        if ConfigState.ToolChams then
-            local style = ConfigState.ToolChamsStyle or "Outline"
+        local style = ConfigState.ToolChamsStyle or "Outline"
+        if ConfigState.ToolChams and style ~= "Shader Only" then
             local chamsCol = rainbowColor or ConfigState.ToolChamsColor or Color3.fromRGB(255, 255, 255)
             local cfgFillT = math.clamp(tonumber(ConfigState.ToolChamsFillTrans) or 0.55, 0, 1)
             local cfgOutT = math.clamp(tonumber(ConfigState.ToolChamsOutlineTrans) or 0.0, 0, 1)
@@ -13078,47 +13523,163 @@ end)()
         customColorCorr.Enabled = ConfigState.ColorCorrectionEnabled and true or false
     end
 
-    -- 6. Skybox Controller & Catalog Search (21 Curated Skyboxes + Custom Decal ID + Search)
+    -- 6. Skybox Controller & Catalog Search (12 Verified Seamless 6-Face Cubemaps + Custom 6-Face/Model ID + Horizon Blend + Rotation)
     local customSky = Lighting:FindFirstChild("CoreXyz_CustomSky") or Instance.new("Sky")
     customSky.Name = "CoreXyz_CustomSky"
     UI.CustomSky = customSky
 
+    local skyBlendAtmos = Lighting:FindFirstChild("CoreXyz_SkyBlendAtmosphere") or Instance.new("Atmosphere")
+    skyBlendAtmos.Name = "CoreXyz_SkyBlendAtmosphere"
+    UI.SkyBlendAtmosphere = skyBlendAtmos
+
     local SKYBOX_PRESET_LIBRARY = {
-        ["Galaxy"]           = "rbxassetid://159454299",
-        ["Aurora Galaxy"]    = "rbxassetid://12064107",
-        ["Aurora Borealis"]  = "rbxassetid://159454286",
-        ["Realistic Space"]  = "rbxassetid://2695648605",
-        ["Night"]            = "rbxassetid://48020371",
-        ["Night Fog"]        = "rbxassetid://1370717244",
-        ["Red Night"]        = "rbxassetid://401664839",
-        ["Scary Red"]        = "rbxassetid://570555956",
-        ["Sunset"]           = "rbxassetid://600830446",
-        ["Sunset With Sun"]  = "rbxassetid://323493360",
-        ["Classic Purple"]   = "rbxassetid://271042516",
-        ["Purple"]           = "rbxassetid://5084575798",
-        ["Pink"]             = "rbxassetid://271077243",
-        ["Pink Sky"]         = "rbxassetid://1192402877",
-        ["Anime Island"]     = "rbxassetid://591058823",
-        ["Anime"]            = "rbxassetid://6882678552",
-        ["Clouds"]           = "rbxassetid://570557514",
-        ["Realistic Clouds"] = "rbxassetid://476586439",
-        ["Minecraft"]        = "rbxassetid://1876545003",
-        ["Minecraft Alt"]    = "rbxassetid://2151551758",
-        ["Clear Blue"]       = "rbxassetid://108158379",
+        ["Galaxy"] = {
+            Bk = "rbxassetid://159454299", Dn = "rbxassetid://159454296", Ft = "rbxassetid://159454293",
+            Lf = "rbxassetid://159454286", Rt = "rbxassetid://159454300", Up = "rbxassetid://159454288",
+            Celestial = false, Stars = 3000,
+            HColor = Color3.fromRGB(68, 74, 128), HDecay = Color3.fromRGB(22, 18, 48),
+        },
+        ["Neptune"] = {
+            Bk = "rbxassetid://218955819", Dn = "rbxassetid://218953419", Ft = "rbxassetid://218954524",
+            Lf = "rbxassetid://218958493", Rt = "rbxassetid://218957134", Up = "rbxassetid://218950090",
+            Celestial = false, Stars = 2500,
+            HColor = Color3.fromRGB(70, 125, 195), HDecay = Color3.fromRGB(24, 42, 85),
+        },
+        ["Aesthetic Night"] = {
+            Bk = "rbxassetid://1045964490", Dn = "rbxassetid://1045964368", Ft = "rbxassetid://1045964655",
+            Lf = "rbxassetid://1045964655", Rt = "rbxassetid://1045964655", Up = "rbxassetid://1045962969",
+            Celestial = false, Stars = 4000,
+            HColor = Color3.fromRGB(75, 65, 125), HDecay = Color3.fromRGB(28, 22, 55),
+        },
+        ["Red Night"] = {
+            Bk = "rbxassetid://401664839", Dn = "rbxassetid://401664862", Ft = "rbxassetid://401664960",
+            Lf = "rbxassetid://401664881", Rt = "rbxassetid://401664901", Up = "rbxassetid://401664936",
+            Celestial = false, Stars = 3200,
+            HColor = Color3.fromRGB(130, 42, 52), HDecay = Color3.fromRGB(48, 14, 22),
+        },
+        ["Sunset"] = {
+            Bk = "rbxassetid://323494035", Dn = "rbxassetid://323494368", Ft = "rbxassetid://323494130",
+            Lf = "rbxassetid://323494252", Rt = "rbxassetid://323494067", Up = "rbxassetid://323493360",
+            Celestial = false, Stars = 1000,
+            HColor = Color3.fromRGB(220, 145, 110), HDecay = Color3.fromRGB(130, 72, 68),
+        },
+        ["Oblivion Dusk"] = {
+            Bk = "rbxassetid://600830446", Dn = "rbxassetid://600831635", Ft = "rbxassetid://600832720",
+            Lf = "rbxassetid://600886090", Rt = "rbxassetid://600833862", Up = "rbxassetid://600835177",
+            Celestial = false, Stars = 1200,
+            HColor = Color3.fromRGB(195, 148, 130), HDecay = Color3.fromRGB(108, 72, 64),
+        },
+        ["Vaporwave"] = {
+            Bk = "rbxassetid://8631780182", Dn = "rbxassetid://8631784904", Ft = "rbxassetid://8631769834",
+            Lf = "rbxassetid://8631777199", Rt = "rbxassetid://8631735555", Up = "rbxassetid://8631782345",
+            Celestial = false, Stars = 2000,
+            HColor = Color3.fromRGB(185, 105, 225), HDecay = Color3.fromRGB(95, 42, 138),
+        },
+        ["Pink Morning"] = {
+            Bk = "rbxassetid://12635309703", Dn = "rbxassetid://12635311686", Ft = "rbxassetid://12635312870",
+            Lf = "rbxassetid://12635313718", Rt = "rbxassetid://12635315817", Up = "rbxassetid://12635316856",
+            Moon = "rbxassetid://1345054856", Sun = "rbxassetid://1345009717",
+            Celestial = true, Stars = 1500,
+            HColor = Color3.fromRGB(235, 175, 210), HDecay = Color3.fromRGB(165, 110, 145),
+        },
+        ["Clear Blue"] = {
+            Bk = "rbxassetid://135483466", Dn = "rbxassetid://135483484", Ft = "rbxassetid://135483461",
+            Lf = "rbxassetid://135483495", Rt = "rbxassetid://135483499", Up = "rbxassetid://135483475",
+            Celestial = true, Stars = 1500,
+            HColor = Color3.fromRGB(180, 215, 250), HDecay = Color3.fromRGB(105, 155, 215),
+        },
+        ["Golden Dusk"] = {
+            Bk = "rbxassetid://162001887", Dn = "rbxassetid://161998893", Ft = "rbxassetid://162001897",
+            Lf = "rbxassetid://162001904", Rt = "rbxassetid://162001919", Up = "rbxassetid://162001926",
+            Celestial = true, Stars = 1200,
+            HColor = Color3.fromRGB(225, 175, 135), HDecay = Color3.fromRGB(130, 82, 54),
+        },
+        ["Purple Fade"] = {
+            Bk = "rbxassetid://8107841671", Dn = "rbxassetid://6444884785", Ft = "rbxassetid://8107841671",
+            Lf = "rbxassetid://8107841671", Rt = "rbxassetid://8107841671", Up = "rbxassetid://8107849791",
+            Celestial = false, Stars = 0,
+            HColor = Color3.fromRGB(168, 128, 235), HDecay = Color3.fromRGB(95, 65, 165),
+        },
+        ["Pink Fade"] = {
+            Bk = "rbxassetid://11427769401", Dn = "rbxassetid://11427770685", Ft = "rbxassetid://11427769401",
+            Lf = "rbxassetid://11427769401", Rt = "rbxassetid://11427769401", Up = "rbxassetid://11427771954",
+            Celestial = false, Stars = 0,
+            HColor = Color3.fromRGB(238, 178, 212), HDecay = Color3.fromRGB(165, 105, 148),
+        },
     }
 
-    local function applySkyboxAssetId(texId)
-        local formatted = tostring(texId or "")
-        if formatted ~= "" and not string.find(formatted, "^rbxassetid://") and not string.find(formatted, "^http") then
-            local digits = string.match(formatted, "%d+")
-            if digits then
-                formatted = "rbxassetid://" .. digits
-            end
+    local LEGACY_SKYBOX_MAP = {
+        ["Aurora Galaxy"]   = "Galaxy",
+        ["Aurora Borealis"] = "Galaxy",
+        ["Realistic Space"] = "Neptune",
+        ["Night"]           = "Aesthetic Night",
+        ["Night Fog"]       = "Aesthetic Night",
+        ["Scary Red"]       = "Red Night",
+        ["Sunset With Sun"] = "Sunset",
+        ["Classic Purple"]  = "Purple Fade",
+        ["Purple"]          = "Purple Fade",
+        ["Pink"]            = "Pink Fade",
+        ["Pink Sky"]        = "Pink Morning",
+        ["Anime Island"]    = "Oblivion Dusk",
+        ["Anime"]           = "Vaporwave",
+        ["Clouds"]          = "Clear Blue",
+        ["Realistic Clouds"]= "Golden Dusk",
+        ["Minecraft"]       = "Clear Blue",
+        ["Minecraft Alt"]   = "Clear Blue",
+    }
+
+    local function normalizeAssetIdStr(raw)
+        local s = string.gsub(tostring(raw or ""), "%s+", "")
+        if s == "" then return "" end
+        if string.find(s, "^rbxassetid://") or string.find(s, "^rbxasset://") or string.find(s, "^http") then
+            return s
         end
-        if formatted == "" then
-            formatted = "rbxassetid://159454299"
+        local digits = string.match(s, "%d+")
+        return digits and ("rbxassetid://" .. digits) or ""
+    end
+
+    local function applySkyCubeTable(faces)
+        local showCel = (ConfigState.SkyboxCelestialBodies == true)
+        customSky.SkyboxBk = faces.Bk
+        customSky.SkyboxDn = faces.Dn
+        customSky.SkyboxFt = faces.Ft
+        customSky.SkyboxLf = faces.Lf
+        customSky.SkyboxRt = faces.Rt
+        customSky.SkyboxUp = faces.Up
+        pcall(function()
+            customSky.CelestialBodiesShown = showCel
+            customSky.StarCount = math.clamp(math.floor(tonumber(ConfigState.SkyboxStarCount) or faces.Stars or 3000), 0, 5000)
+            customSky.SunTextureId = faces.Sun or "rbxasset://sky/sun.jpg"
+            customSky.MoonTextureId = faces.Moon or "rbxasset://sky/moon.jpg"
+            customSky.SkyboxOrientation = Vector3.new(0, tonumber(State.skyboxDynamicYaw or ConfigState.SkyboxYaw or 0) % 360, 0)
+        end)
+    end
+
+    local function applySkyboxSpec(specOrId)
+        if type(specOrId) == "table" and specOrId.Bk then
+            applySkyCubeTable(specOrId)
+            return specOrId
         end
 
+        local rawStr = tostring(specOrId or "")
+        local customIds = {}
+        for tok in string.gmatch(rawStr, "[^,%s;]+") do
+            local fmt = normalizeAssetIdStr(tok)
+            if fmt ~= "" then
+                table.insert(customIds, fmt)
+            end
+        end
+
+        if #customIds >= 6 then
+            local tbl = {
+                Bk = customIds[1], Dn = customIds[2], Ft = customIds[3],
+                Lf = customIds[4], Rt = customIds[5], Up = customIds[6],
+            }
+            applySkyCubeTable(tbl)
+            return tbl
+        end
+
+        local formatted = customIds[1] or "rbxassetid://159454299"
         local appliedFromObj = false
         pcall(function()
             if type(game.GetObjects) == "function" then
@@ -13127,12 +13688,16 @@ end)()
                     local root = objs[1]
                     local skyObj = (root.ClassName == "Sky" and root) or (root.FindFirstChildOfClass and root:FindFirstChildOfClass("Sky"))
                     if skyObj then
-                        customSky.SkyboxBk = (skyObj.SkyboxBk and skyObj.SkyboxBk ~= "") and skyObj.SkyboxBk or formatted
-                        customSky.SkyboxDn = (skyObj.SkyboxDn and skyObj.SkyboxDn ~= "") and skyObj.SkyboxDn or formatted
-                        customSky.SkyboxFt = (skyObj.SkyboxFt and skyObj.SkyboxFt ~= "") and skyObj.SkyboxFt or formatted
-                        customSky.SkyboxLf = (skyObj.SkyboxLf and skyObj.SkyboxLf ~= "") and skyObj.SkyboxLf or formatted
-                        customSky.SkyboxRt = (skyObj.SkyboxRt and skyObj.SkyboxRt ~= "") and skyObj.SkyboxRt or formatted
-                        customSky.SkyboxUp = (skyObj.SkyboxUp and skyObj.SkyboxUp ~= "") and skyObj.SkyboxUp or formatted
+                        applySkyCubeTable({
+                            Bk = (skyObj.SkyboxBk and skyObj.SkyboxBk ~= "") and skyObj.SkyboxBk or formatted,
+                            Dn = (skyObj.SkyboxDn and skyObj.SkyboxDn ~= "") and skyObj.SkyboxDn or formatted,
+                            Ft = (skyObj.SkyboxFt and skyObj.SkyboxFt ~= "") and skyObj.SkyboxFt or formatted,
+                            Lf = (skyObj.SkyboxLf and skyObj.SkyboxLf ~= "") and skyObj.SkyboxLf or formatted,
+                            Rt = (skyObj.SkyboxRt and skyObj.SkyboxRt ~= "") and skyObj.SkyboxRt or formatted,
+                            Up = (skyObj.SkyboxUp and skyObj.SkyboxUp ~= "") and skyObj.SkyboxUp or formatted,
+                            Sun = skyObj.SunTextureId,
+                            Moon = skyObj.MoonTextureId,
+                        })
                         appliedFromObj = true
                     elseif root.ClassName == "Decal" or root.ClassName == "Texture" then
                         if root.Texture and root.Texture ~= "" then
@@ -13145,19 +13710,30 @@ end)()
         end)
 
         if not appliedFromObj then
-            customSky.SkyboxBk = formatted
-            customSky.SkyboxDn = formatted
-            customSky.SkyboxFt = formatted
-            customSky.SkyboxLf = formatted
-            customSky.SkyboxRt = formatted
-            customSky.SkyboxUp = formatted
+            applySkyCubeTable({
+                Bk = formatted, Dn = formatted, Ft = formatted,
+                Lf = formatted, Rt = formatted, Up = formatted,
+            })
+        end
+        return nil
+    end
+
+    local skyChildConn = nil
+    local function suppressOtherSkiesInLighting()
+        for _, child in ipairs(Lighting:GetChildren()) do
+            if (child:IsA("Sky") or child.ClassName == "Sky") and child ~= customSky then
+                State.suppressedSkyInstances[child] = Lighting
+                pcall(function()
+                    child.Parent = nil
+                end)
+            end
         end
     end
 
     local function applyCustomSkybox()
         if ConfigState.SkyboxClearAtmos then
             for _, child in ipairs(Lighting:GetChildren()) do
-                if child:IsA("Atmosphere") and child.Name ~= "CoreXyz_CustomAtmosphere" and child.Name ~= "CoreXyz_WeatherAtmosphere" then
+                if child:IsA("Atmosphere") and child.Name ~= "CoreXyz_CustomAtmosphere" and child.Name ~= "CoreXyz_WeatherAtmosphere" and child.Name ~= "CoreXyz_SkyBlendAtmosphere" then
                     if State.clearedAtmosphereCache[child] == nil then
                         State.clearedAtmosphereCache[child] = child.Density
                     end
@@ -13178,7 +13754,12 @@ end)()
         end
 
         if not ConfigState.SkyboxEnabled then
+            if skyChildConn then
+                pcall(function() skyChildConn:Disconnect() end)
+                skyChildConn = nil
+            end
             customSky.Parent = nil
+            skyBlendAtmos.Parent = nil
             for skyInst, origParent in pairs(State.suppressedSkyInstances) do
                 if skyInst then
                     pcall(function()
@@ -13190,33 +13771,54 @@ end)()
             return
         end
 
-        -- Suppress any pre-existing Sky instances in Lighting so Roblox renders CoreXyz_CustomSky!
-        for _, child in ipairs(Lighting:GetChildren()) do
-            if (child:IsA("Sky") or child.ClassName == "Sky") and child ~= customSky then
-                State.suppressedSkyInstances[child] = Lighting
-                pcall(function()
-                    child.Parent = nil
-                end)
-            end
+        suppressOtherSkiesInLighting()
+        if not skyChildConn and Lighting.ChildAdded then
+            skyChildConn = State.trackConnection(Lighting.ChildAdded:Connect(function(child)
+                if ConfigState.SkyboxEnabled and child ~= customSky and (child:IsA("Sky") or child.ClassName == "Sky") then
+                    task.defer(function()
+                        if ConfigState.SkyboxEnabled and child and child.Parent == Lighting then
+                            State.suppressedSkyInstances[child] = Lighting
+                            pcall(function() child.Parent = nil end)
+                        end
+                    end)
+                end
+            end))
         end
 
-        local customId = string.gsub(tostring(ConfigState.CustomSkyDecalId or ""), "%s+", "")
+        local customId = string.gsub(tostring(ConfigState.CustomSkyDecalId or ""), "^%s*(.-)%s*$", "%1")
+        local activeSpec = nil
+        customSky.Parent = nil
         if customId ~= "" then
-            applySkyboxAssetId(customId)
+            activeSpec = applySkyboxSpec(customId)
         else
             local presetName = ConfigState.SkyboxPreset or "Galaxy"
-            local presetAsset = SKYBOX_PRESET_LIBRARY[presetName] or SKYBOX_PRESET_LIBRARY["Galaxy"]
-            applySkyboxAssetId(presetAsset)
+            presetName = LEGACY_SKYBOX_MAP[presetName] or presetName
+            activeSpec = SKYBOX_PRESET_LIBRARY[presetName] or SKYBOX_PRESET_LIBRARY["Galaxy"]
+            applySkyboxSpec(activeSpec)
         end
         customSky.Parent = Lighting
+
+        if (ConfigState.SkyboxHorizonBlend ~= false) and (not ConfigState.AtmosphereEnabled) and (not ConfigState.SkyboxClearAtmos) then
+            local hCol = (type(activeSpec) == "table" and activeSpec.HColor) or Color3.fromRGB(140, 145, 185)
+            local hDec = (type(activeSpec) == "table" and activeSpec.HDecay) or Color3.fromRGB(60, 62, 95)
+            skyBlendAtmos.Color = hCol
+            skyBlendAtmos.Decay = hDec
+            skyBlendAtmos.Density = 0.20
+            skyBlendAtmos.Offset = 0.25
+            skyBlendAtmos.Haze = 1.65
+            skyBlendAtmos.Glare = 0
+            skyBlendAtmos.Parent = Lighting
+        else
+            skyBlendAtmos.Parent = nil
+        end
     end
 
     local function searchSkyboxes(query)
         local q = string.lower(string.gsub(tostring(query or ""), "^%s*(.-)%s*$", "%1"))
         local matches = {}
-        for name, assetId in pairs(SKYBOX_PRESET_LIBRARY) do
+        for name, spec in pairs(SKYBOX_PRESET_LIBRARY) do
             if q == "" or string.find(string.lower(name), q, 1, true) then
-                local numId = string.match(assetId, "%d+") or "159454299"
+                local numId = string.match(spec.Bk or "", "%d+") or "159454299"
                 table.insert(matches, string.format("%s (%s)", name, numId))
             end
         end
@@ -13226,9 +13828,9 @@ end)()
             if customDigits then
                 table.insert(matches, string.format("Custom Skybox (%s)", customDigits))
             else
-                table.insert(matches, string.format("%s Sky (159454299)", query ~= "" and query or "Galaxy"))
-                table.insert(matches, "Aurora Galaxy (12064107)")
-                table.insert(matches, "Sunset (600830446)")
+                table.insert(matches, "Galaxy (159454299)")
+                table.insert(matches, "Vaporwave (8631780182)")
+                table.insert(matches, "Red Night (401664839)")
             end
         end
         return matches
@@ -13242,8 +13844,12 @@ end)()
     local function applyCustomAtmosphere()
         if not ConfigState.AtmosphereEnabled then
             customAtmosphere.Parent = nil
+            if ConfigState.SkyboxEnabled then
+                applyCustomSkybox()
+            end
             return
         end
+        skyBlendAtmos.Parent = nil
         customAtmosphere.Color = ConfigState.AtmosphereColor or Color3.fromRGB(200, 195, 225)
         customAtmosphere.Decay = ConfigState.AtmosphereDecay or Color3.fromRGB(92, 60, 14)
         customAtmosphere.Density = math.clamp(ConfigState.AtmosphereDensity or 0.35, 0, 1)
@@ -13253,10 +13859,1264 @@ end)()
         customAtmosphere.Parent = Lighting
     end
 
+    -- 8. Multi-Choice Self Effects Engine (Body-Part Anchored VFX + Ground / Ambient Auras)
+    local selfFx = {
+        Folder = nil,
+        CamRef = nil,
+        LastLightningAt = 0,
+        Holders = {},
+    }
+
+    local function destroySelfEffectsRig()
+        if selfFx.Folder then
+            pcall(function() selfFx.Folder:Destroy() end)
+            selfFx.Folder = nil
+        end
+        table.clear(selfFx.Holders)
+    end
+
+    local function ensureSelfEffectsFolder()
+        local cam = workspace and workspace.CurrentCamera
+        if not cam then return nil end
+        if selfFx.Folder and selfFx.Folder.Parent == cam then
+            return selfFx.Folder
+        end
+        destroySelfEffectsRig()
+        local existing = cam:FindFirstChild("CoreXyz_SelfEffects")
+        if existing then
+            pcall(function() existing:Destroy() end)
+        end
+        local f = Instance.new("Folder")
+        f.Name = "CoreXyz_SelfEffects"
+        pcall(function() f.Archivable = false end)
+        f.Parent = cam
+        selfFx.Folder = f
+        selfFx.CamRef = cam
+        return f
+    end
+
+    local function createStealthFxPart(name, parentFolder)
+        local p = Instance.new("Part")
+        p.Name = name
+        p.Anchored = true
+        p.CanCollide = false
+        p.CastShadow = false
+        p.Transparency = 1
+        p.Size = Vector3.new(0.2, 0.2, 0.2)
+        pcall(function()
+            p.CanQuery = false
+            p.CanTouch = false
+            p.Massless = true
+            p.Archivable = false
+        end)
+        p.Parent = parentFolder
+        return p
+    end
+
+    local function resolveCharRigPart(char, key)
+        if not char then return nil end
+        if key == "LeftLeg" then
+            return char:FindFirstChild("LeftLowerLeg") or char:FindFirstChild("Left Leg") or char:FindFirstChild("LeftFoot")
+        elseif key == "RightLeg" then
+            return char:FindFirstChild("RightLowerLeg") or char:FindFirstChild("Right Leg") or char:FindFirstChild("RightFoot")
+        elseif key == "LeftArm" then
+            return char:FindFirstChild("LeftLowerArm") or char:FindFirstChild("Left Arm") or char:FindFirstChild("LeftHand")
+        elseif key == "RightArm" then
+            return char:FindFirstChild("RightLowerArm") or char:FindFirstChild("Right Arm") or char:FindFirstChild("RightHand")
+        elseif key == "Torso" then
+            return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+        elseif key == "Head" then
+            return char:FindFirstChild("Head")
+        end
+        return char:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function getOrBuildLimbWispRig(keyName, isArm)
+        if selfFx.Holders[keyName] and selfFx.Holders[keyName].Part and selfFx.Holders[keyName].Part.Parent then
+            return selfFx.Holders[keyName]
+        end
+        local folder = ensureSelfEffectsFolder()
+        if not folder then return nil end
+        local p = createStealthFxPart("FX_" .. keyName, folder)
+        local beams = {}
+        local bAtts = {}
+        local strandCount = isArm and 3 or 5
+        for i = 1, strandCount do
+            local ang = (i - 1) * (math.pi * 2 / strandCount)
+            local a0 = Instance.new("Attachment")
+            a0.Position = Vector3.new(math.cos(ang) * 0.42, -0.9, math.sin(ang) * 0.42)
+            a0.Parent = p
+            local a1 = Instance.new("Attachment")
+            a1.Position = Vector3.new(math.cos(ang + 0.35) * 0.25, 0.9, math.sin(ang + 0.35) * 0.25)
+            a1.Parent = p
+            local b = Instance.new("Beam")
+            b.Attachment0 = a0
+            b.Attachment1 = a1
+            b.FaceCamera = true
+            b.LightEmission = 1
+            b.LightInfluence = 0
+            b.Segments = 10
+            b.Texture = "rbxassetid://247707592"
+            b.TextureMode = Enum.TextureMode.Wrap
+            b.TextureLength = 2.0
+            b.TextureSpeed = 2.0
+            b.Width0 = isArm and 0.26 or 0.38
+            b.Width1 = 0.04
+            b.Parent = p
+            bAtts[#bAtts + 1] = { A0 = a0, A1 = a1, Ang = ang }
+            beams[#beams + 1] = b
+        end
+
+        local pe = Instance.new("ParticleEmitter")
+        pe.LockedToPart = true
+        pe.LightEmission = 1
+        pe.LightInfluence = 0
+        pe.EmissionDirection = isArm and Enum.NormalId.Bottom or Enum.NormalId.Top
+        pe.Rate = isArm and 24 or 34
+        pe.Lifetime = NumberRange.new(0.42, 0.72)
+        pe.Speed = NumberRange.new(1.5, 2.8)
+        pe.SpreadAngle = Vector2.new(12, 12)
+        pe.Squash = NumberSequence.new(isArm and -0.55 or -0.95)
+        pe.Size = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.42),
+            NumberSequenceKeypoint.new(0.5, 0.28),
+            NumberSequenceKeypoint.new(1, 0.02),
+        })
+        pe.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.9),
+            NumberSequenceKeypoint.new(0.25, 0.12),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        pe.Enabled = false
+        pe.Parent = p
+
+        local lt = Instance.new("PointLight")
+        lt.Range = 5.5
+        lt.Brightness = 0.9
+        lt.Enabled = false
+        lt.Parent = p
+
+        local entry = { Part = p, Beams = beams, Atts = bAtts, Emitter = pe, Light = lt }
+        selfFx.Holders[keyName] = entry
+        return entry
+    end
+
+    local function syncLimbWispRig(keyName, limbPart, active, col1, col2, scale, trans, speed, clock, isArm)
+        local entry = selfFx.Holders[keyName]
+        if not active or not limbPart or not limbPart.Parent then
+            if entry then
+                for _, b in ipairs(entry.Beams) do b.Enabled = false end
+                entry.Emitter.Enabled = false
+                entry.Light.Enabled = false
+            end
+            return
+        end
+        entry = entry or getOrBuildLimbWispRig(keyName, isArm)
+        if not entry then return end
+        local sz = limbPart.Size
+        local halfH = math.max(sz.Y * 0.5, 0.85) * scale
+        local rad = (math.max(sz.X, sz.Z) * 0.52 + 0.08) * scale
+        entry.Part.CFrame = limbPart.CFrame
+
+        local cSeq = ColorSequence.new(col1, col2)
+        local t0 = math.clamp(trans + 0.05, 0, 1)
+        local tMid = math.clamp(trans + 0.28, 0, 1)
+        local tSeq = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, t0),
+            NumberSequenceKeypoint.new(0.55, tMid),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        for i, b in ipairs(entry.Beams) do
+            local attInfo = entry.Atts[i]
+            local wave = math.sin(clock * speed * 3.8 + i * 1.4) * (rad * 0.35)
+            attInfo.A0.Position = Vector3.new(math.cos(attInfo.Ang) * rad, -halfH, math.sin(attInfo.Ang) * rad)
+            attInfo.A1.Position = Vector3.new(math.cos(attInfo.Ang + wave * 0.4) * (rad * 0.65), halfH * 1.08, math.sin(attInfo.Ang + wave * 0.4) * (rad * 0.65))
+            b.CurveSize0 = wave
+            b.CurveSize1 = -wave * 0.6
+            b.Color = cSeq
+            b.Transparency = tSeq
+            b.TextureSpeed = (1.8 + (i % 2) * 0.7) * speed
+            b.Width0 = (isArm and 0.24 or 0.40) * scale
+            b.Enabled = true
+        end
+        entry.Emitter.Color = cSeq
+        entry.Emitter.Speed = NumberRange.new(1.4 * speed * scale, 2.8 * speed * scale)
+        entry.Emitter.Enabled = true
+        entry.Light.Color = col1
+        entry.Light.Range = 5 * scale
+        entry.Light.Brightness = 0.85 * (1 - trans)
+        entry.Light.Enabled = true
+    end
+
+    local function getOrBuildHeadFlareRig()
+        if selfFx.Holders.HeadFlare and selfFx.Holders.HeadFlare.Part and selfFx.Holders.HeadFlare.Part.Parent then
+            return selfFx.Holders.HeadFlare
+        end
+        local folder = ensureSelfEffectsFolder()
+        if not folder then return nil end
+        local p = createStealthFxPart("FX_HeadFlare", folder)
+        local bb = Instance.new("BillboardGui")
+        bb.Name = "LensFlareBB"
+        bb.Adornee = p
+        bb.AlwaysOnTop = false
+        bb.LightInfluence = 0
+        bb.Size = UDim2.fromScale(6.2, 1.35)
+        bb.Parent = p
+
+        local bloomBar = Instance.new("Frame")
+        bloomBar.AnchorPoint = Vector2.new(0.5, 0.5)
+        bloomBar.Position = UDim2.fromScale(0.5, 0.5)
+        bloomBar.Size = UDim2.fromScale(1.0, 0.42)
+        bloomBar.BorderSizePixel = 0
+        bloomBar.BackgroundColor3 = Color3.fromRGB(0, 235, 255)
+        bloomBar.BackgroundTransparency = 0.35
+        bloomBar.ZIndex = 1
+        bloomBar.Parent = bb
+        local bCorner = Instance.new("UICorner")
+        bCorner.CornerRadius = UDim.new(1, 0)
+        bCorner.Parent = bloomBar
+        local bGrad = Instance.new("UIGradient")
+        bGrad.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0.0, 1.0),
+            NumberSequenceKeypoint.new(0.25, 0.72),
+            NumberSequenceKeypoint.new(0.5, 0.05),
+            NumberSequenceKeypoint.new(0.75, 0.72),
+            NumberSequenceKeypoint.new(1.0, 1.0),
+        })
+        bGrad.Parent = bloomBar
+
+        local streak = Instance.new("Frame")
+        streak.AnchorPoint = Vector2.new(0.5, 0.5)
+        streak.Position = UDim2.fromScale(0.5, 0.5)
+        streak.Size = UDim2.fromScale(1.0, 0.09)
+        streak.BorderSizePixel = 0
+        streak.BackgroundColor3 = Color3.fromRGB(235, 252, 255)
+        streak.BackgroundTransparency = 0.05
+        streak.ZIndex = 2
+        streak.Parent = bb
+        local sGrad = Instance.new("UIGradient")
+        sGrad.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0.0, 1.0),
+            NumberSequenceKeypoint.new(0.18, 0.65),
+            NumberSequenceKeypoint.new(0.5, 0.0),
+            NumberSequenceKeypoint.new(0.82, 0.65),
+            NumberSequenceKeypoint.new(1.0, 1.0),
+        })
+        sGrad.Parent = streak
+
+        local core = Instance.new("Frame")
+        core.AnchorPoint = Vector2.new(0.5, 0.5)
+        core.Position = UDim2.fromScale(0.5, 0.5)
+        core.Size = UDim2.fromScale(0.17, 0.78)
+        core.BorderSizePixel = 0
+        core.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        core.BackgroundTransparency = 0.02
+        core.ZIndex = 3
+        core.Parent = bb
+        local cCorner = Instance.new("UICorner")
+        cCorner.CornerRadius = UDim.new(1, 0)
+        cCorner.Parent = core
+        local cGrad = Instance.new("UIGradient")
+        cGrad.Parent = core
+
+        local lt = Instance.new("PointLight")
+        lt.Range = 6.5
+        lt.Brightness = 1.2
+        lt.Enabled = false
+        lt.Parent = p
+
+        local entry = { Part = p, BB = bb, Bloom = bloomBar, Streak = streak, Core = core, CoreGrad = cGrad, Light = lt }
+        selfFx.Holders.HeadFlare = entry
+        return entry
+    end
+
+    local function buildBezierRingStrands(parentPart, ringCount, radius, width, textureId)
+        local beams, nodes = {}, {}
+        for r = 1, ringCount do
+            local rNodes = {}
+            local rad = radius * (1 + (r - 1) * 0.14)
+            local k = rad * 0.55228
+            local segPts = {
+                Vector3.new(rad, 0, 0),
+                Vector3.new(0, 0, rad),
+                Vector3.new(-rad, 0, 0),
+                Vector3.new(0, 0, -rad),
+            }
+            for q = 1, 4 do
+                local a = Instance.new("Attachment")
+                a.Position = segPts[q]
+                a.Parent = parentPart
+                rNodes[q] = a
+            end
+            for q = 1, 4 do
+                local nxt = (q % 4) + 1
+                local a0 = rNodes[q]
+                local a1 = rNodes[nxt]
+                local b = Instance.new("Beam")
+                b.Attachment0 = a0
+                b.Attachment1 = a1
+                b.FaceCamera = true
+                b.LightEmission = 1
+                b.LightInfluence = 0
+                b.Segments = 16
+                b.Width0 = width
+                b.Width1 = width
+                b.CurveSize0 = k
+                b.CurveSize1 = k
+                b.Texture = textureId
+                b.TextureMode = Enum.TextureMode.Wrap
+                b.TextureLength = 2.5
+                b.TextureSpeed = (r % 2 == 1) and 1.6 or -1.4
+                b.Parent = parentPart
+                beams[#beams + 1] = b
+            end
+            nodes[r] = { Atts = rNodes, BaseRadius = rad }
+        end
+        return beams, nodes
+    end
+
+    local function getOrBuildHeadHaloRig(keyName, ringCount, radius, width)
+        if selfFx.Holders[keyName] and selfFx.Holders[keyName].Part and selfFx.Holders[keyName].Part.Parent then
+            return selfFx.Holders[keyName]
+        end
+        local folder = ensureSelfEffectsFolder()
+        if not folder then return nil end
+        local p = createStealthFxPart("FX_" .. keyName, folder)
+        local beams, nodes = buildBezierRingStrands(p, ringCount, radius, width, "rbxassetid://247707592")
+        local pe = Instance.new("ParticleEmitter")
+        pe.LockedToPart = true
+        pe.LightEmission = 1
+        pe.Rate = 18
+        pe.Lifetime = NumberRange.new(0.35, 0.65)
+        pe.Speed = NumberRange.new(0.3, 0.8)
+        pe.SpreadAngle = Vector2.new(180, 180)
+        pe.Size = NumberSequence.new(0.14, 0.02)
+        pe.Transparency = NumberSequence.new(0.2, 1)
+        pe.Enabled = false
+        pe.Parent = p
+        local entry = { Part = p, Beams = beams, Nodes = nodes, Emitter = pe }
+        selfFx.Holders[keyName] = entry
+        return entry
+    end
+
+    local function syncHeadEffectsRig(headPart, camPos, activeFlare, activeHalo, activeCrown, col1, col2, scale, trans, speed, clock)
+        local hideFP = (ConfigState.SelfEffectsHideFP ~= false)
+        local isFP = hideFP and headPart and ((camPos - headPart.Position).Magnitude < 2.25)
+        local canShowHead = headPart and headPart.Parent and not isFP
+
+        -- Eye Lens Flare [Head]
+        local fEntry = selfFx.Holders.HeadFlare
+        if activeFlare and canShowHead then
+            fEntry = fEntry or getOrBuildHeadFlareRig()
+            if fEntry then
+                fEntry.Part.CFrame = headPart.CFrame * CFrame.new(0, 0.14, -0.58)
+                local pulseMul = 1 + 0.08 * math.sin(clock * speed * 6)
+                fEntry.BB.Size = UDim2.fromScale(6.4 * scale * pulseMul, 1.35 * scale)
+                fEntry.Bloom.BackgroundColor3 = col1
+                fEntry.Bloom.BackgroundTransparency = math.clamp(0.28 + trans * 0.6, 0, 0.98)
+                fEntry.Streak.BackgroundColor3 = col1:Lerp(Color3.fromRGB(255, 255, 255), 0.72)
+                fEntry.Streak.BackgroundTransparency = math.clamp(trans * 0.75, 0, 0.96)
+                fEntry.CoreGrad.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), col1)
+                fEntry.Core.BackgroundTransparency = math.clamp(trans * 0.7, 0, 0.96)
+                fEntry.BB.Enabled = true
+                fEntry.Light.Color = col1
+                fEntry.Light.Brightness = 1.15 * (1 - trans)
+                fEntry.Light.Enabled = true
+            end
+        elseif fEntry then
+            fEntry.BB.Enabled = false
+            fEntry.Light.Enabled = false
+        end
+
+        -- Tilted Halo [Head] & Cyber Crown [Head]
+        local function syncRingItem(keyName, wantActive, yOff, tiltX, tiltZ, spinDir, baseRad, baseW)
+            local rEntry = selfFx.Holders[keyName]
+            if not (wantActive and canShowHead) then
+                if rEntry then
+                    for _, b in ipairs(rEntry.Beams) do b.Enabled = false end
+                    rEntry.Emitter.Enabled = false
+                end
+                return
+            end
+            rEntry = rEntry or getOrBuildHeadHaloRig(keyName, 2, baseRad, baseW)
+            if not rEntry then return end
+            local tiltAnim = CFrame.Angles(math.rad(tiltX), clock * speed * spinDir, math.rad(tiltZ))
+            rEntry.Part.CFrame = headPart.CFrame * CFrame.new(0, yOff * scale, 0) * tiltAnim
+            local cSeq = ColorSequence.new(col1, col2)
+            local tSeq = NumberSequence.new(math.clamp(trans + 0.05, 0, 0.95))
+            for rIdx, rNode in ipairs(rEntry.Nodes) do
+                local rad = rNode.BaseRadius * scale
+                local pts = {
+                    Vector3.new(rad, 0, 0), Vector3.new(0, 0, rad),
+                    Vector3.new(-rad, 0, 0), Vector3.new(0, 0, -rad),
+                }
+                for q = 1, 4 do
+                    rNode.Atts[q].Position = pts[q]
+                end
+                local k = rad * 0.55228
+                for q = 1, 4 do
+                    local b = rEntry.Beams[(rIdx - 1) * 4 + q]
+                    if b then
+                        b.Color = cSeq
+                        b.Transparency = tSeq
+                        b.CurveSize0 = k
+                        b.CurveSize1 = k
+                        b.Width0 = baseW * scale
+                        b.Width1 = baseW * scale
+                        b.TextureSpeed = ((rIdx % 2 == 1) and 1.8 or -1.4) * speed
+                        b.Enabled = true
+                    end
+                end
+            end
+            rEntry.Emitter.Color = cSeq
+            rEntry.Emitter.Enabled = true
+        end
+        syncRingItem("TiltedHalo", activeHalo, 1.38, 17, -11, 1.25, 1.18, 0.24)
+        syncRingItem("CyberCrown", activeCrown, 1.12, 0, 0, -2.0, 0.85, 0.14)
+    end
+
+    local function getOrBuildTorsoWingsAndCoreRig()
+        if selfFx.Holders.TorsoWingsCore and selfFx.Holders.TorsoWingsCore.Part and selfFx.Holders.TorsoWingsCore.Part.Parent then
+            return selfFx.Holders.TorsoWingsCore
+        end
+        local folder = ensureSelfEffectsFolder()
+        if not folder then return nil end
+        local p = createStealthFxPart("FX_TorsoWingsCore", folder)
+        local wingBeams = {}
+        local wingAtts = {}
+        for side = -1, 1, 2 do
+            for tier = 1, 3 do
+                local a0 = Instance.new("Attachment")
+                a0.Position = Vector3.new(side * 0.4, 0.35 - (tier - 1) * 0.3, 0.55)
+                a0.Parent = p
+                local a1 = Instance.new("Attachment")
+                a1.Position = Vector3.new(side * (2.2 + tier * 0.65), 1.4 - (tier - 1) * 0.75, 1.15)
+                a1.Parent = p
+                local b = Instance.new("Beam")
+                b.Attachment0 = a0
+                b.Attachment1 = a1
+                b.FaceCamera = true
+                b.LightEmission = 1
+                b.Segments = 12
+                b.Width0 = 0.28
+                b.Width1 = 0.05
+                b.Texture = "rbxassetid://247707592"
+                b.TextureMode = Enum.TextureMode.Wrap
+                b.TextureLength = 2.5
+                b.TextureSpeed = 1.4
+                b.Parent = p
+                wingAtts[#wingAtts + 1] = { A0 = a0, A1 = a1, Side = side, Tier = tier }
+                wingBeams[#wingBeams + 1] = b
+            end
+        end
+
+        local coreBB = Instance.new("BillboardGui")
+        coreBB.Adornee = p
+        coreBB.LightInfluence = 0
+        coreBB.Size = UDim2.fromScale(1.8, 1.8)
+        coreBB.Parent = p
+        local outerRing = Instance.new("Frame")
+        outerRing.AnchorPoint = Vector2.new(0.5, 0.5)
+        outerRing.Position = UDim2.fromScale(0.5, 0.5)
+        outerRing.Size = UDim2.fromScale(0.82, 0.82)
+        outerRing.BackgroundTransparency = 1
+        outerRing.Parent = coreBB
+        addCorner(outerRing, 999)
+        local outerStroke = addStroke(outerRing, Color3.fromRGB(0, 235, 255), 3, 0.1)
+        local coreDot = Instance.new("Frame")
+        coreDot.AnchorPoint = Vector2.new(0.5, 0.5)
+        coreDot.Position = UDim2.fromScale(0.5, 0.5)
+        coreDot.Size = UDim2.fromScale(0.38, 0.38)
+        coreDot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        coreDot.BorderSizePixel = 0
+        coreDot.Parent = coreBB
+        addCorner(coreDot, 999)
+
+        local coreAtt = Instance.new("Attachment")
+        coreAtt.Position = Vector3.new(0, 0.15, 0.65)
+        coreAtt.Parent = p
+        local corePE = Instance.new("ParticleEmitter")
+        corePE.LockedToPart = true
+        corePE.LightEmission = 1
+        corePE.Rate = 20
+        corePE.Lifetime = NumberRange.new(0.4, 0.7)
+        corePE.Speed = NumberRange.new(1.2, 2.2)
+        corePE.SpreadAngle = Vector2.new(180, 180)
+        corePE.Size = NumberSequence.new(0.18, 0.02)
+        corePE.Transparency = NumberSequence.new(0.15, 1)
+        corePE.Enabled = false
+        corePE.Parent = coreAtt
+
+        local entry = { Part = p, WingBeams = wingBeams, WingAtts = wingAtts, CoreBB = coreBB, OuterStroke = outerStroke, CoreDot = coreDot, CoreAtt = coreAtt, CorePE = corePE }
+        selfFx.Holders.TorsoWingsCore = entry
+        return entry
+    end
+
+    local function syncTorsoWingsAndCore(torsoPart, activeWings, activeCore, col1, col2, scale, trans, speed, clock)
+        local entry = selfFx.Holders.TorsoWingsCore
+        if not torsoPart or not torsoPart.Parent or (not activeWings and not activeCore) then
+            if entry then
+                for _, b in ipairs(entry.WingBeams) do b.Enabled = false end
+                entry.CoreBB.Enabled = false
+                entry.CorePE.Enabled = false
+            end
+            return
+        end
+        entry = entry or getOrBuildTorsoWingsAndCoreRig()
+        if not entry then return end
+        entry.Part.CFrame = torsoPart.CFrame
+
+        if activeWings then
+            local flap = math.sin(clock * speed * 2.4) * 0.35
+            local cSeq = ColorSequence.new(col1, col2)
+            local tSeq = NumberSequence.new(math.clamp(trans + 0.08, 0, 0.95), 1)
+            for i, b in ipairs(entry.WingBeams) do
+                local wa = entry.WingAtts[i]
+                wa.A0.Position = Vector3.new(wa.Side * 0.42 * scale, (0.35 - (wa.Tier - 1) * 0.28) * scale, 0.55 * scale)
+                wa.A1.Position = Vector3.new(wa.Side * (2.25 + wa.Tier * 0.65) * scale, (1.45 - (wa.Tier - 1) * 0.78 + flap) * scale, (1.15 + flap * 0.4) * scale)
+                b.CurveSize0 = 0.85 * scale
+                b.CurveSize1 = -0.45 * scale
+                b.Width0 = 0.32 * scale
+                b.Color = cSeq
+                b.Transparency = tSeq
+                b.TextureSpeed = 1.5 * speed
+                b.Enabled = true
+            end
+        else
+            for _, b in ipairs(entry.WingBeams) do b.Enabled = false end
+        end
+
+        if activeCore then
+            local pulse = 1 + 0.16 * math.sin(clock * speed * 5.2)
+            entry.CoreBB.ExtentsOffsetWorldSpace = torsoPart.CFrame.LookVector * -0.75 * scale
+            entry.CoreBB.Size = UDim2.fromScale(1.65 * scale * pulse, 1.65 * scale * pulse)
+            entry.OuterStroke.Color = col1
+            entry.OuterStroke.Transparency = math.clamp(trans + 0.1, 0, 0.95)
+            entry.CoreDot.BackgroundColor3 = col1:Lerp(Color3.fromRGB(255, 255, 255), 0.55)
+            entry.CoreDot.BackgroundTransparency = math.clamp(trans + 0.15, 0, 0.95)
+            entry.CoreBB.Enabled = true
+            entry.CorePE.Color = ColorSequence.new(col1, col2)
+            entry.CorePE.Enabled = true
+        else
+            entry.CoreBB.Enabled = false
+            entry.CorePE.Enabled = false
+        end
+    end
+
+    local function getOrBuildGroundRig()
+        if selfFx.Holders.Ground and selfFx.Holders.Ground.Part and selfFx.Holders.Ground.Part.Parent then
+            return selfFx.Holders.Ground
+        end
+        local folder = ensureSelfEffectsFolder()
+        if not folder then return nil end
+        local p = createStealthFxPart("FX_GroundField", folder)
+        p.Size = Vector3.new(9, 0.08, 9)
+
+        local sGui = Instance.new("SurfaceGui")
+        sGui.Name = "GroundAuraSurface"
+        sGui.Face = Enum.NormalId.Top
+        sGui.LightInfluence = 0
+        sGui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+        sGui.PixelsPerStud = 36
+        sGui.Adornee = p
+        sGui.Parent = p
+
+        local poolLayers = {}
+        for i = 1, 5 do
+            local ring = Instance.new("Frame")
+            ring.AnchorPoint = Vector2.new(0.5, 0.5)
+            ring.Position = UDim2.fromScale(0.5, 0.5)
+            local frac = 0.25 + (i - 1) * 0.17
+            ring.Size = UDim2.fromScale(frac, frac)
+            ring.BorderSizePixel = 0
+            ring.BackgroundTransparency = 0.72 + i * 0.04
+            ring.Visible = false
+            ring.Parent = sGui
+            addCorner(ring, 999)
+            poolLayers[#poolLayers + 1] = ring
+        end
+
+        local sigilOuter = Instance.new("Frame")
+        sigilOuter.AnchorPoint = Vector2.new(0.5, 0.5)
+        sigilOuter.Position = UDim2.fromScale(0.5, 0.5)
+        sigilOuter.Size = UDim2.fromScale(0.84, 0.84)
+        sigilOuter.BackgroundTransparency = 1
+        sigilOuter.Visible = false
+        sigilOuter.Parent = sGui
+        addCorner(sigilOuter, 999)
+        local sigilOuterStroke = addStroke(sigilOuter, Color3.fromRGB(0, 235, 255), 3, 0.1)
+
+        local sigilDiamond = Instance.new("Frame")
+        sigilDiamond.AnchorPoint = Vector2.new(0.5, 0.5)
+        sigilDiamond.Position = UDim2.fromScale(0.5, 0.5)
+        sigilDiamond.Size = UDim2.fromScale(0.58, 0.58)
+        sigilDiamond.BackgroundTransparency = 1
+        sigilDiamond.Visible = false
+        sigilDiamond.Parent = sGui
+        local sigilDiamondStroke = addStroke(sigilDiamond, Color3.fromRGB(140, 120, 255), 2.5, 0.15)
+
+        local shockRing = Instance.new("Frame")
+        shockRing.AnchorPoint = Vector2.new(0.5, 0.5)
+        shockRing.Position = UDim2.fromScale(0.5, 0.5)
+        shockRing.Size = UDim2.fromScale(0.4, 0.4)
+        shockRing.BackgroundTransparency = 1
+        shockRing.Visible = false
+        shockRing.Parent = sGui
+        addCorner(shockRing, 999)
+        local shockStroke = addStroke(shockRing, Color3.fromRGB(0, 235, 255), 4, 0.1)
+
+        local poolPE = Instance.new("ParticleEmitter")
+        poolPE.LightEmission = 1
+        poolPE.LightInfluence = 0
+        poolPE.EmissionDirection = Enum.NormalId.Top
+        if Enum.ParticleOrientation and Enum.ParticleOrientation.VelocityPerpendicular then
+            poolPE.Orientation = Enum.ParticleOrientation.VelocityPerpendicular
+        end
+        poolPE.Rate = 28
+        poolPE.Lifetime = NumberRange.new(0.75, 1.25)
+        poolPE.Speed = NumberRange.new(0.06, 0.12)
+        poolPE.RotSpeed = NumberRange.new(-65, 65)
+        poolPE.Size = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1.6),
+            NumberSequenceKeypoint.new(0.5, 3.8),
+            NumberSequenceKeypoint.new(1, 5.2),
+        })
+        poolPE.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.25, 0.42),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        poolPE.Enabled = false
+        poolPE.Parent = p
+
+        local cryoPE = Instance.new("ParticleEmitter")
+        cryoPE.LightEmission = 0.85
+        cryoPE.EmissionDirection = Enum.NormalId.Top
+        cryoPE.Rate = 30
+        cryoPE.Lifetime = NumberRange.new(1.0, 1.8)
+        cryoPE.Speed = NumberRange.new(0.4, 1.2)
+        cryoPE.SpreadAngle = Vector2.new(80, 80)
+        cryoPE.Size = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.25),
+            NumberSequenceKeypoint.new(0.5, 1.35),
+            NumberSequenceKeypoint.new(1, 0.15),
+        })
+        cryoPE.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.35, 0.55),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        cryoPE.Enabled = false
+        cryoPE.Parent = p
+
+        local groundLt = Instance.new("PointLight")
+        groundLt.Range = 11
+        groundLt.Brightness = 1.6
+        groundLt.Enabled = false
+        groundLt.Parent = p
+
+        local entry = {
+            Part = p, Surface = sGui, PoolLayers = poolLayers,
+            SigilOuter = sigilOuter, SigilOuterStroke = sigilOuterStroke,
+            SigilDiamond = sigilDiamond, SigilDiamondStroke = sigilDiamondStroke,
+            ShockRing = shockRing, ShockStroke = shockStroke,
+            PoolPE = poolPE, CryoPE = cryoPE, Light = groundLt,
+        }
+        selfFx.Holders.Ground = entry
+        return entry
+    end
+
+    local function getOrBuildAmbientRig()
+        if selfFx.Holders.Ambient and selfFx.Holders.Ambient.Part and selfFx.Holders.Ambient.Part.Parent then
+            return selfFx.Holders.Ambient
+        end
+        local folder = ensureSelfEffectsFolder()
+        if not folder then return nil end
+        local p = createStealthFxPart("FX_AmbientShardsStorm", folder)
+        local shards = {}
+        for i = 1, 4 do
+            local a0 = Instance.new("Attachment")
+            a0.Position = Vector3.new(0, 0.16, 0)
+            a0.Parent = p
+            local a1 = Instance.new("Attachment")
+            a1.Position = Vector3.new(0, -0.16, 0)
+            a1.Parent = p
+            local tr = Instance.new("Trail")
+            tr.Attachment0 = a0
+            tr.Attachment1 = a1
+            tr.Lifetime = 0.45
+            tr.LightEmission = 1
+            tr.FaceCamera = true
+            tr.Transparency = NumberSequence.new(0.15, 1)
+            tr.Enabled = false
+            tr.Parent = p
+            local bb = Instance.new("BillboardGui")
+            bb.Adornee = a0
+            bb.Size = UDim2.fromScale(0.45, 0.45)
+            bb.LightInfluence = 0
+            bb.Enabled = false
+            bb.Parent = p
+            local pip = Instance.new("Frame")
+            pip.AnchorPoint = Vector2.new(0.5, 0.5)
+            pip.Position = UDim2.fromScale(0.5, 0.5)
+            pip.Size = UDim2.fromScale(0.7, 0.7)
+            pip.Rotation = 45
+            pip.BorderSizePixel = 0
+            pip.Parent = bb
+            shards[#shards + 1] = { A0 = a0, A1 = a1, Trail = tr, BB = bb, Pip = pip, Phase = (i - 1) * (math.pi * 0.5) }
+        end
+
+        local bolts = {}
+        for i = 1, 4 do
+            local bA0 = Instance.new("Attachment")
+            bA0.Parent = p
+            local bA1 = Instance.new("Attachment")
+            bA1.Parent = p
+            local b = Instance.new("Beam")
+            b.Attachment0 = bA0
+            b.Attachment1 = bA1
+            b.FaceCamera = true
+            b.LightEmission = 1
+            b.Segments = 8
+            b.Width0 = 0.16
+            b.Width1 = 0.08
+            b.Enabled = false
+            b.Parent = p
+            bolts[#bolts + 1] = { A0 = bA0, A1 = bA1, Beam = b }
+        end
+        local entry = { Part = p, Shards = shards, Bolts = bolts }
+        selfFx.Holders.Ambient = entry
+        return entry
+    end
+
+    local function syncGroundAndAmbientRig(hrp, hum, activePool, activeSigil, activeShock, activeCryo, activeShards, activeStorm, col1, col2, scale, trans, speed, clock)
+        local gEntry = selfFx.Holders.Ground
+        if activePool or activeSigil or activeShock or activeCryo then
+            gEntry = gEntry or getOrBuildGroundRig()
+            if gEntry and hrp and hrp.Parent then
+                local floorY = hrp.Position.Y - ((hum and hum.HipHeight or 2.0) + 1.0)
+                rayParams.FilterDescendantsInstances = getSafeRaycastExcludeList()
+                State.isInternalScriptRaycast = true
+                local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), rayParams)
+                State.isInternalScriptRaycast = false
+                if hit and hit.Position then
+                    floorY = hit.Position.Y
+                end
+                local fieldSize = 9.0 * scale
+                gEntry.Part.Size = Vector3.new(fieldSize, 0.08, fieldSize)
+                gEntry.Part.CFrame = CFrame.new(hrp.Position.X, floorY + 0.06, hrp.Position.Z)
+
+                for i, ring in ipairs(gEntry.PoolLayers) do
+                    ring.Visible = activePool
+                    if activePool then
+                        local wPulse = 1 + 0.06 * math.sin(clock * speed * 3.5 + i)
+                        local frac = (0.28 + (i - 1) * 0.16) * wPulse
+                        ring.Size = UDim2.fromScale(frac, frac)
+                        ring.BackgroundColor3 = col1:Lerp(col2, (i - 1) / 4)
+                        ring.BackgroundTransparency = math.clamp(0.62 + i * 0.06 + trans * 0.35, 0, 0.98)
+                    end
+                end
+                gEntry.PoolPE.Color = ColorSequence.new(col1, col2)
+                gEntry.PoolPE.Enabled = activePool
+
+                gEntry.SigilOuter.Visible = activeSigil
+                gEntry.SigilDiamond.Visible = activeSigil
+                if activeSigil then
+                    gEntry.SigilOuterStroke.Color = col1
+                    gEntry.SigilOuterStroke.Transparency = math.clamp(trans + 0.08, 0, 0.95)
+                    gEntry.SigilDiamondStroke.Color = col2
+                    gEntry.SigilDiamondStroke.Transparency = math.clamp(trans + 0.12, 0, 0.95)
+                    gEntry.SigilDiamond.Rotation = (clock * speed * 55) % 360
+                end
+
+                gEntry.ShockRing.Visible = activeShock
+                if activeShock then
+                    local tCycle = (clock * speed * 0.85) % 1
+                    local fSize = 0.22 + tCycle * 0.76
+                    gEntry.ShockRing.Size = UDim2.fromScale(fSize, fSize)
+                    gEntry.ShockStroke.Color = col1:Lerp(col2, tCycle)
+                    gEntry.ShockStroke.Transparency = math.clamp(trans + tCycle * (1 - trans), 0, 0.98)
+                end
+
+                gEntry.CryoPE.Color = ColorSequence.new(col1, Color3.fromRGB(235, 248, 255))
+                gEntry.CryoPE.Enabled = activeCryo
+
+                gEntry.Light.Color = col1
+                gEntry.Light.Range = 9.5 * scale
+                gEntry.Light.Brightness = 1.45 * (1 - trans)
+                gEntry.Light.Enabled = (activePool or activeSigil or activeShock)
+            end
+        elseif gEntry then
+            for _, ring in ipairs(gEntry.PoolLayers) do ring.Visible = false end
+            gEntry.SigilOuter.Visible = false
+            gEntry.SigilDiamond.Visible = false
+            gEntry.ShockRing.Visible = false
+            gEntry.PoolPE.Enabled = false
+            gEntry.CryoPE.Enabled = false
+            gEntry.Light.Enabled = false
+        end
+
+        local aEntry = selfFx.Holders.Ambient
+        if (activeShards or activeStorm) and hrp and hrp.Parent then
+            aEntry = aEntry or getOrBuildAmbientRig()
+            if aEntry then
+                aEntry.Part.CFrame = CFrame.new(hrp.Position)
+                for i, s in ipairs(aEntry.Shards) do
+                    if activeShards then
+                        local ang = clock * speed * 2.1 + s.Phase
+                        local rad = 2.6 * scale
+                        local cy = math.sin(clock * speed * 2.6 + s.Phase * 2) * (0.95 * scale)
+                        local pt = Vector3.new(math.cos(ang) * rad, cy, math.sin(ang) * rad)
+                        s.A0.Position = pt + Vector3.new(0, 0.14 * scale, 0)
+                        s.A1.Position = pt - Vector3.new(0, 0.14 * scale, 0)
+                        s.Trail.Color = ColorSequence.new(col1, col2)
+                        s.Trail.Enabled = true
+                        s.Pip.BackgroundColor3 = (i % 2 == 1) and col1 or col2
+                        s.Pip.BackgroundTransparency = math.clamp(trans, 0, 0.95)
+                        s.BB.Size = UDim2.fromScale(0.42 * scale, 0.42 * scale)
+                        s.BB.Enabled = true
+                    else
+                        s.Trail.Enabled = false
+                        s.BB.Enabled = false
+                    end
+                end
+                if activeStorm then
+                    local refreshBolts = (clock - selfFx.LastLightningAt) >= (0.09 / math.max(speed, 0.4))
+                    if refreshBolts then
+                        selfFx.LastLightningAt = clock
+                    end
+                    local cSeq = ColorSequence.new(col1, Color3.fromRGB(255, 255, 255))
+                    local tSeq = NumberSequence.new(math.clamp(trans + 0.05, 0, 0.95))
+                    for _, blt in ipairs(aEntry.Bolts) do
+                        if refreshBolts then
+                            local rMin, rMax = 1.6 * scale, 4.2 * scale
+                            local th1 = math.random() * math.pi * 2
+                            local th2 = th1 + (math.random() - 0.5) * 2.2
+                            blt.A0.Position = Vector3.new(math.cos(th1) * rMin, math.random(-20, 35) / 10 * scale, math.sin(th1) * rMin)
+                            blt.A1.Position = Vector3.new(math.cos(th2) * rMax, math.random(-25, 45) / 10 * scale, math.sin(th2) * rMax)
+                            blt.Beam.CurveSize0 = (math.random(-25, 25) / 10) * scale
+                            blt.Beam.CurveSize1 = (math.random(-25, 25) / 10) * scale
+                        end
+                        blt.Beam.Color = cSeq
+                        blt.Beam.Transparency = tSeq
+                        blt.Beam.Width0 = 0.16 * scale
+                        blt.Beam.Enabled = true
+                    end
+                else
+                    for _, blt in ipairs(aEntry.Bolts) do blt.Beam.Enabled = false end
+                end
+            end
+        elseif aEntry then
+            for _, s in ipairs(aEntry.Shards) do
+                s.Trail.Enabled = false
+                s.BB.Enabled = false
+            end
+            for _, blt in ipairs(aEntry.Bolts) do
+                blt.Beam.Enabled = false
+            end
+        end
+    end
+
+    local function updateSelfEffectsFrame(animClock, forceDisable)
+        local char = LocalPlayer and LocalPlayer.Character
+        if forceDisable or not ConfigState.SelfEffects or not char then
+            syncLimbWispRig("LeftLeg", nil, false)
+            syncLimbWispRig("RightLeg", nil, false)
+            syncLimbWispRig("TorsoFlames", nil, false)
+            syncLimbWispRig("LeftArm", nil, false)
+            syncLimbWispRig("RightArm", nil, false)
+            syncHeadEffectsRig(nil, Vector3.zero, false, false, false)
+            syncTorsoWingsAndCore(nil, false, false)
+            syncGroundAndAmbientRig(nil, nil, false, false, false, false, false, false)
+            return
+        end
+
+        local selSet = {}
+        for _, name in ipairs(ConfigState.SelfEffectsSelected or {}) do
+            selSet[name] = true
+        end
+        local clock = tonumber(animClock) or os.clock()
+        local speed = math.clamp(tonumber(ConfigState.SelfEffectsSpeed) or 1.0, 0.2, 3.0)
+        local scale = math.clamp(tonumber(ConfigState.SelfEffectsScale) or 1.0, 0.4, 2.2)
+        local baseTrans = math.clamp(tonumber(ConfigState.SelfEffectsTransparency) or 0.1, 0, 0.9)
+        if ConfigState.SelfEffectsPulse then
+            baseTrans = math.clamp(baseTrans + (0.5 + 0.5 * math.sin(clock * speed * 4.5)) * 0.25, 0, 0.92)
+        end
+        local col1 = ConfigState.SelfEffectsRainbow and Color3.fromHSV((clock * 0.25 * speed) % 1, 0.88, 1) or (ConfigState.SelfEffectsColor1 or Color3.fromRGB(0, 235, 255))
+        local col2 = ConfigState.SelfEffectsRainbow and Color3.fromHSV(((clock * 0.25 * speed) + 0.28) % 1, 0.88, 1) or (ConfigState.SelfEffectsColor2 or Color3.fromRGB(140, 120, 255))
+
+        local cam = workspace and workspace.CurrentCamera
+        local camPos = (cam and cam.CFrame.Position) or Vector3.zero
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local torsoPart = resolveCharRigPart(char, "Torso")
+        local headPart = resolveCharRigPart(char, "Head")
+
+        local wantBothLegs = selSet["Plasma Wisps [Both Legs]"] == true
+        syncLimbWispRig("LeftLeg", resolveCharRigPart(char, "LeftLeg"), wantBothLegs or selSet["Plasma Wisps [Left Leg]"] == true, col1, col2, scale, baseTrans, speed, clock, false)
+        syncLimbWispRig("RightLeg", resolveCharRigPart(char, "RightLeg"), wantBothLegs or selSet["Plasma Wisps [Right Leg]"] == true, col1, col2, scale, baseTrans, speed, clock, false)
+        syncLimbWispRig("TorsoFlames", torsoPart, selSet["Soul Flames [Torso]"] == true, col1, col2, scale * 1.15, baseTrans, speed, clock, false)
+
+        local wantBothArms = selSet["Energy Whips [Both Arms]"] == true
+        syncLimbWispRig("LeftArm", resolveCharRigPart(char, "LeftArm"), wantBothArms or selSet["Energy Whips [Left Arm]"] == true, col1, col2, scale, baseTrans, speed, clock, true)
+        syncLimbWispRig("RightArm", resolveCharRigPart(char, "RightArm"), wantBothArms or selSet["Energy Whips [Right Arm]"] == true, col1, col2, scale, baseTrans, speed, clock, true)
+
+        syncHeadEffectsRig(headPart, camPos, selSet["Eye Lens Flare [Head]"] == true, selSet["Tilted Halo [Head]"] == true, selSet["Cyber Crown [Head]"] == true, col1, col2, scale, baseTrans, speed, clock)
+        syncTorsoWingsAndCore(torsoPart, selSet["Seraph Wings [Torso]"] == true, selSet["Back Reactor Core [Torso]"] == true, col1, col2, scale, baseTrans, speed, clock)
+        syncGroundAndAmbientRig(
+            hrp, hum,
+            selSet["Plasma Pool"] == true,
+            selSet["Arcane Floor Sigil"] == true,
+            selSet["Pulse Shockwave"] == true,
+            selSet["Cryo Mist Field"] == true,
+            selSet["Orbiting Star Shards"] == true,
+            selSet["Lightning Storm Aura"] == true,
+            col1, col2, scale, baseTrans, speed, clock
+        )
+    end
+
+    local function applySelfEffects(forceDisable)
+        updateSelfEffectsFrame(os.clock(), forceDisable == true)
+    end
+
+    -- 9. Out-of-FOV Target Arrows & Crosshair Hitmarker / Sound / Damage Numbers Engine
+    local arrowPool = {}
+    local function clearOffscreenArrows()
+        for _, node in ipairs(arrowPool) do
+            if node.Holder and node.Holder.Visible then
+                node.Holder.Visible = false
+            end
+        end
+    end
+
+    local function ensureArrowPool(count)
+        while #arrowPool < count do
+            local h = Instance.new("Frame")
+            h.Name = "OffscreenArrow_" .. (#arrowPool + 1)
+            h.AnchorPoint = Vector2.new(0.5, 0.5)
+            h.BackgroundTransparency = 1
+            h.BorderSizePixel = 0
+            h.Size = UDim2.fromOffset(18, 18)
+            h.Visible = false
+            h.ZIndex = 6
+            h.Parent = UI.OverlayContainer
+
+            local armTop = Instance.new("Frame")
+            armTop.AnchorPoint = Vector2.new(0.5, 0.5)
+            armTop.Position = UDim2.new(0.5, 0, 0.5, -3)
+            armTop.Size = UDim2.fromOffset(12, 2.5)
+            armTop.Rotation = 35
+            armTop.BorderSizePixel = 0
+            armTop.ZIndex = 7
+            armTop.Parent = h
+
+            local armBot = Instance.new("Frame")
+            armBot.AnchorPoint = Vector2.new(0.5, 0.5)
+            armBot.Position = UDim2.new(0.5, 0, 0.5, 3)
+            armBot.Size = UDim2.fromOffset(12, 2.5)
+            armBot.Rotation = -35
+            armBot.BorderSizePixel = 0
+            armBot.ZIndex = 7
+            armBot.Parent = h
+
+            arrowPool[#arrowPool + 1] = { Holder = h, Top = armTop, Bot = armBot }
+        end
+    end
+
+    local function updateOffscreenArrows(camera)
+        if not (ConfigState.OffscreenArrows and camera and UI.OverlayContainer) then
+            clearOffscreenArrows()
+            return
+        end
+        local vp = camera.ViewportSize
+        local ovOffX, ovOffY, invSX, invSY = getOverlayTransform(camera)
+        local cx = (vp.X * 0.5 - ovOffX) * invSX
+        local cy = (vp.Y * 0.5 - ovOffY) * invSY
+        local radPx = math.clamp(tonumber(ConfigState.OffscreenArrowRadius) or 150, 50, 380) * ((invSX + invSY) * 0.5)
+        local arrSz = math.clamp(tonumber(ConfigState.OffscreenArrowSize) or 14, 8, 26)
+        local baseCol = ConfigState.OffscreenArrowColor or Color3.fromRGB(255, 75, 95)
+        local maxDist = math.clamp(tonumber(ConfigState.MaxESPDistance) or 1500, 50, 5000)
+        local camCF = camera.CFrame
+
+        ensureArrowPool(16)
+        local used = 0
+        local function checkCharForArrow(char, isTarget)
+            if used >= #arrowPool or not char or not char.Parent then return end
+            local hrp = getTargetPartFromCharacter(char, "HumanoidRootPart") or getTargetPartFromCharacter(char, "Head")
+            local hum = char:FindFirstChildOfClass("Humanoid") or extractRigHealthProxy(char)
+            if not (hrp and hum and isCharacterOrBotAlive(char, hum)) then return end
+            local dist = (hrp.Position - camCF.Position).Magnitude
+            if dist > maxDist then return end
+            local vpPt = camera:WorldToViewportPoint(hrp.Position)
+            local onScreen = vpPt.Z > 0 and vpPt.X >= 0 and vpPt.X <= vp.X and vpPt.Y >= 0 and vpPt.Y <= vp.Y
+            if onScreen then return end
+
+            used = used + 1
+            local node = arrowPool[used]
+            local objPos = camCF:PointToObjectSpace(hrp.Position)
+            local ang = math.atan2(-objPos.Y, objPos.X)
+            local px = cx + math.cos(ang) * radPx
+            local py = cy + math.sin(ang) * radPx
+            local useCol = isTarget and (ConfigState.TargetESPColor or Color3.fromRGB(165, 18, 28)) or baseCol
+            local tipShift = math.max(2, arrSz * 0.24)
+            local armLen = math.max(6, arrSz * 0.85)
+            local armThk = math.max(2, arrSz * 0.18)
+
+            node.Holder.Position = UDim2.fromOffset(px, py)
+            node.Holder.Size = UDim2.fromOffset(arrSz + 4, arrSz + 4)
+            node.Holder.Rotation = math.deg(ang)
+            node.Top.Position = UDim2.new(0.5, 0, 0.5, -tipShift)
+            node.Top.Size = UDim2.fromOffset(armLen, armThk)
+            node.Top.BackgroundColor3 = useCol
+            node.Bot.Position = UDim2.new(0.5, 0, 0.5, tipShift)
+            node.Bot.Size = UDim2.fromOffset(armLen, armThk)
+            node.Bot.BackgroundColor3 = useCol
+            node.Holder.Visible = true
+        end
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and passesTeamCheck(plr) then
+                local ch = resolvePlayerCharacter(plr)
+                if ch then
+                    local isTgt = (State.aimCurrentTargetModel == ch) or (State.silentAimTargetModel == ch)
+                    checkCharForArrow(ch, isTgt)
+                end
+            end
+        end
+        if ConfigState.TargetNPCs then
+            for _, npc in ipairs(getTargetableNPCModels()) do
+                if npc.Character and passesNPCTeamCheck(npc.Character) then
+                    local isTgt = (State.aimCurrentTargetModel == npc.Character) or (State.silentAimTargetModel == npc.Character)
+                    checkCharForArrow(npc.Character, isTgt)
+                end
+            end
+        end
+        for i = used + 1, #arrowPool do
+            if arrowPool[i].Holder.Visible then
+                arrowPool[i].Holder.Visible = false
+            end
+        end
+    end
+
+    local HIT_SOUND_LIBRARY = {
+        ["Gamesense"]    = "rbxassetid://4817809188",
+        ["Neverlose"]    = "rbxassetid://8726881116",
+        ["Old Fatality"] = "rbxassetid://6607142036",
+        ["Bell"]         = "rbxassetid://6534947240",
+        ["Rust"]         = "rbxassetid://1255040462",
+        ["Osu"]          = "rbxassetid://7149255551",
+        ["Pop"]          = "rbxassetid://198598793",
+        ["Click"]        = "rbxassetid://8053704437",
+    }
+
+    local hitState = {
+        Container = nil,
+        Lines = {},
+        Sound = nil,
+        FlashUntil = 0,
+        FlashDuration = 0.28,
+        LastKill = false,
+        Popups = {},
+        HealthCache = setmetatable({}, { __mode = "k" }),
+    }
+
+    local function ensureHitFeedbackObjects()
+        if not UI.OverlayContainer then return end
+        if not hitState.Container or not hitState.Container.Parent then
+            local hc = Instance.new("Frame")
+            hc.Name = "CoreXYZ_Hitmarker"
+            hc.AnchorPoint = Vector2.new(0.5, 0.5)
+            hc.Position = UDim2.fromScale(0.5, 0.5)
+            hc.Size = UDim2.fromOffset(32, 32)
+            hc.BackgroundTransparency = 1
+            hc.BorderSizePixel = 0
+            hc.Visible = false
+            hc.ZIndex = 10
+            hc.Parent = UI.OverlayContainer
+            hitState.Container = hc
+            table.clear(hitState.Lines)
+            local dirs = { { -1, -1, 45 }, { 1, -1, -45 }, { -1, 1, -45 }, { 1, 1, 45 } }
+            for i = 1, 4 do
+                local ln = Instance.new("Frame")
+                ln.AnchorPoint = Vector2.new(0.5, 0.5)
+                ln.Size = UDim2.fromOffset(9, 2)
+                ln.Rotation = dirs[i][3]
+                ln.BorderSizePixel = 0
+                ln.ZIndex = 11
+                ln.Parent = hc
+                hitState.Lines[i] = { Frame = ln, DX = dirs[i][1], DY = dirs[i][2] }
+            end
+        end
+        if #hitState.Popups == 0 then
+            for i = 1, 8 do
+                local lbl = Instance.new("TextLabel")
+                lbl.Name = "HitDmgPopup_" .. i
+                lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+                lbl.Size = UDim2.fromOffset(90, 22)
+                lbl.BackgroundTransparency = 1
+                lbl.Font = Enum.Font.GothamBold
+                lbl.TextSize = 14
+                lbl.TextStrokeTransparency = 0.25
+                lbl.Visible = false
+                lbl.ZIndex = 12
+                lbl.Parent = UI.OverlayContainer
+                hitState.Popups[i] = { Label = lbl, Active = false, BornAt = 0, WorldPos = Vector3.zero, IsKill = false }
+            end
+        end
+        if not hitState.Sound or not hitState.Sound.Parent then
+            local snd = Instance.new("Sound")
+            snd.Name = "CoreXyz_FeedbackHitSound"
+            snd.Parent = UI.ScreenGui or Lighting
+            hitState.Sound = snd
+        end
+    end
+
+    local function triggerHitFeedback(dmgAmt, worldPos, isKill)
+        ensureHitFeedbackObjects()
+        local now = os.clock()
+        if ConfigState.Hitmarker then
+            hitState.FlashUntil = now + hitState.FlashDuration
+            hitState.LastKill = isKill == true
+        end
+        if ConfigState.HitSound and hitState.Sound then
+            local presetId = HIT_SOUND_LIBRARY[ConfigState.HitSoundPreset or "Gamesense"] or HIT_SOUND_LIBRARY["Gamesense"]
+            pcall(function()
+                hitState.Sound.SoundId = presetId
+                hitState.Sound.Volume = math.clamp(tonumber(ConfigState.HitSoundVolume) or 0.8, 0.05, 2.5)
+                hitState.Sound.TimePosition = 0
+                hitState.Sound:Play()
+            end)
+        end
+        if ConfigState.DamageIndicator and typeof(worldPos) == "Vector3" then
+            local chosen = hitState.Popups[1]
+            local oldestAt = math.huge
+            for _, p in ipairs(hitState.Popups) do
+                if not p.Active then
+                    chosen = p
+                    break
+                elseif p.BornAt < oldestAt then
+                    oldestAt = p.BornAt
+                    chosen = p
+                end
+            end
+            chosen.Active = true
+            chosen.BornAt = now
+            chosen.WorldPos = worldPos + Vector3.new((math.random() - 0.5) * 1.2, 1.5, (math.random() - 0.5) * 1.2)
+            chosen.IsKill = isKill == true
+            chosen.Label.Text = string.format("-%d", math.max(1, math.floor((dmgAmt or 0) + 0.5)))
+        end
+    end
+
+    local function clearHitFeedbackHUD()
+        if hitState.Container then hitState.Container.Visible = false end
+        for _, p in ipairs(hitState.Popups) do
+            p.Active = false
+            p.Label.Visible = false
+        end
+    end
+
+    local function updateHitFeedbackHUD(camera)
+        local anyOn = (ConfigState.Hitmarker == true) or (ConfigState.HitSound == true) or (ConfigState.DamageIndicator == true)
+        if not anyOn then
+            clearHitFeedbackHUD()
+            return
+        end
+        ensureHitFeedbackObjects()
+        local now = os.clock()
+        local filterMy = (ConfigState.HitmarkerFilter or "My Targets") == "My Targets"
+        local recentlyFired = (now - (State.lastLocalFireInputAt or 0)) <= 0.75 or (State.isMouseButton1Down == true)
+
+        local function scanEntityHit(char)
+            if not char or not char.Parent then return end
+            local hum = char:FindFirstChildOfClass("Humanoid") or extractRigHealthProxy(char)
+            if not hum then return end
+            local hp = tonumber(hum.Health) or 0
+            local prev = hitState.HealthCache[char]
+            hitState.HealthCache[char] = hp
+            if prev and hp < prev and (prev - hp) >= 0.25 then
+                local isMyTarget = (State.aimCurrentTargetModel == char) or (State.silentAimTargetModel == char) or recentlyFired
+                if (not filterMy) or isMyTarget then
+                    local head = getTargetPartFromCharacter(char, "Head") or getTargetPartFromCharacter(char, "HumanoidRootPart")
+                    triggerHitFeedback(prev - hp, head and head.Position or nil, hp <= 0)
+                end
+            end
+        end
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and passesTeamCheck(plr) then
+                scanEntityHit(resolvePlayerCharacter(plr))
+            end
+        end
+        if ConfigState.TargetNPCs then
+            for _, npc in ipairs(getTargetableNPCModels()) do
+                if npc.Character and passesNPCTeamCheck(npc.Character) then
+                    scanEntityHit(npc.Character)
+                end
+            end
+        end
+
+        local vp = camera.ViewportSize
+        local ovOffX, ovOffY, invSX, invSY = getOverlayTransform(camera)
+        if ConfigState.Hitmarker and hitState.Container then
+            if now < hitState.FlashUntil then
+                local rem = math.clamp((hitState.FlashUntil - now) / hitState.FlashDuration, 0, 1)
+                local spread = 6 + rem * 4
+                local col = hitState.LastKill and (ConfigState.HitmarkerKillColor or Color3.fromRGB(255, 65, 85)) or (ConfigState.HitmarkerColor or Color3.fromRGB(255, 255, 255))
+                hitState.Container.Position = UDim2.fromOffset((vp.X * 0.5 - ovOffX) * invSX, (vp.Y * 0.5 - ovOffY) * invSY)
+                for _, item in ipairs(hitState.Lines) do
+                    item.Frame.Position = UDim2.new(0.5, item.DX * spread, 0.5, item.DY * spread)
+                    item.Frame.BackgroundColor3 = col
+                    item.Frame.BackgroundTransparency = 1 - rem
+                end
+                hitState.Container.Visible = true
+            else
+                hitState.Container.Visible = false
+            end
+        elseif hitState.Container then
+            hitState.Container.Visible = false
+        end
+
+        for _, p in ipairs(hitState.Popups) do
+            if p.Active then
+                local age = now - p.BornAt
+                if age >= 0.85 then
+                    p.Active = false
+                    p.Label.Visible = false
+                else
+                    local lift = p.WorldPos + Vector3.new(0, age * 2.4, 0)
+                    local sc = camera:WorldToViewportPoint(lift)
+                    if sc.Z > 0.25 then
+                        local fade = math.clamp(1 - (age / 0.85), 0, 1)
+                        p.Label.Position = UDim2.fromOffset((sc.X - ovOffX) * invSX, (sc.Y - ovOffY) * invSY)
+                        p.Label.TextColor3 = p.IsKill and (ConfigState.HitmarkerKillColor or Color3.fromRGB(255, 65, 85)) or (ConfigState.HitmarkerColor or Color3.fromRGB(255, 255, 255))
+                        p.Label.TextTransparency = 1 - fade
+                        p.Label.TextStrokeTransparency = 0.25 + (1 - fade) * 0.75
+                        p.Label.Visible = true
+                    else
+                        p.Label.Visible = false
+                    end
+                end
+            end
+        end
+    end
+
     -- Frame-Synchronized Visual Suites Animator (Zero Instance.new per frame!)
     local visualSuiteTick = 0
     local visualSuiteEquipPoll = 0
     local function updateVisualSuitesFrame(safeDt, animClock)
+        if ConfigState.SelfEffects then
+            updateSelfEffectsFrame(animClock, false)
+        end
+        if ConfigState.SkyboxEnabled and ConfigState.SkyboxAutoSpin and customSky and customSky.Parent == Lighting then
+            local spinDeg = (tonumber(ConfigState.SkyboxSpinSpeed) or 4) * safeDt
+            State.skyboxDynamicYaw = ((State.skyboxDynamicYaw or tonumber(ConfigState.SkyboxYaw) or 0) + spinDeg) % 360
+            pcall(function()
+                customSky.SkyboxOrientation = Vector3.new(0, State.skyboxDynamicYaw, 0)
+            end)
+        elseif ConfigState.SkyboxEnabled then
+            State.skyboxDynamicYaw = tonumber(ConfigState.SkyboxYaw) or 0
+        end
+
         visualSuiteTick = visualSuiteTick + safeDt
         if visualSuiteTick < 0.033 then
             return
@@ -13280,7 +15140,7 @@ end)()
                 local useRainbow = (ConfigState.SelfChamsRainbow or ConfigState.SelfChamsMaterial == "Rainbow") and rainbowCol1 or nil
                 local pulseWave = ConfigState.SelfChamsPulse and (math.sin(animClock * 4.0) * 0.22) or 0
                 applySelfChams(useRainbow, pulseWave)
-            elseif equipPollDue or selfChamsHighlight.Adornee ~= LocalPlayer.Character then
+            elseif equipPollDue or State.visualSuitesDirty then
                 applySelfChams()
             end
         end
@@ -13303,6 +15163,7 @@ end)()
     end
 
     State.applySelfChams = applySelfChams
+    State.applySelfEffects = applySelfEffects
     State.applyLegTrails = applyLegTrails
     State.applyToolVisuals = applyToolVisuals
     State.applyCustomBloomAndSunRays = applyCustomBloomAndSunRays
@@ -13310,6 +15171,11 @@ end)()
     State.applyCustomSkybox = applyCustomSkybox
     State.searchSkyboxes = searchSkyboxes
     State.applyCustomAtmosphere = applyCustomAtmosphere
+    State.updateOffscreenArrows = updateOffscreenArrows
+    State.clearOffscreenArrows = clearOffscreenArrows
+    State.triggerHitFeedback = triggerHitFeedback
+    State.updateHitFeedbackHUD = updateHitFeedbackHUD
+    State.clearHitFeedbackHUD = clearHitFeedbackHUD
     State.updateVisualSuitesFrame = updateVisualSuitesFrame
 end)()
 
@@ -16675,6 +18541,24 @@ end)()
             State.playerEspToggleCtrl.SetColor1(newCol)
         end
     end)
+    createToggle(VisualsTab, "Off-Screen Arrows", false, function(val)
+        ConfigState.OffscreenArrows = val
+        if not val and State.clearOffscreenArrows then
+            State.clearOffscreenArrows()
+        end
+    end, {
+        ShowKeybindBadge = true,
+        SwatchColor = Color3.fromRGB(255, 75, 95),
+        OnColorChange = function(col)
+            ConfigState.OffscreenArrowColor = col
+        end,
+    })
+    createSlider(VisualsTab, "Arrow Orbit Radius", 60, 340, 150, 5, "px", function(val)
+        ConfigState.OffscreenArrowRadius = val
+    end)
+    createSlider(VisualsTab, "Arrow Size", 8, 24, 14, 1, "px", function(val)
+        ConfigState.OffscreenArrowSize = val
+    end)
 
     -- Custom 3D Bullet Tracers (LocalPlayer Gun Shots Only)
     createLabel(VisualsTab, "Custom Bullet Tracers")
@@ -16901,6 +18785,45 @@ end)()
         ConfigState.CrosshairPulseSpeed = val
     end)
 
+    createLabel(VisualsTab, "Hitmarker, Hit Sound & Damage Popups")
+    createToggle(VisualsTab, "Hitmarker (X Flash)", false, function(val)
+        ConfigState.Hitmarker = val
+    end, {
+        ShowKeybindBadge = true,
+        SwatchColor = Color3.fromRGB(255, 255, 255),
+        OnColorChange = function(col)
+            ConfigState.HitmarkerColor = col
+        end,
+        SwatchColor2 = Color3.fromRGB(255, 65, 85),
+        OnColor2Change = function(col)
+            ConfigState.HitmarkerKillColor = col
+        end,
+    })
+    createDropdown(VisualsTab, "Hitmarker Filter", { "My Targets", "All Enemies" }, "My Targets", function(opt)
+        ConfigState.HitmarkerFilter = opt
+    end)
+    createToggle(VisualsTab, "Hit Sound", false, function(val)
+        ConfigState.HitSound = val
+    end)
+    createDropdown(VisualsTab, "Hit Sound Preset", {
+        "Gamesense",
+        "Neverlose",
+        "Old Fatality",
+        "Bell",
+        "Rust",
+        "Osu",
+        "Pop",
+        "Click",
+    }, "Gamesense", function(opt)
+        ConfigState.HitSoundPreset = opt
+    end)
+    createSlider(VisualsTab, "Hit Sound Volume", 0.1, 2.0, 0.8, 0.1, "x", function(val)
+        ConfigState.HitSoundVolume = val
+    end)
+    createToggle(VisualsTab, "Damage Popups", false, function(val)
+        ConfigState.DamageIndicator = val
+    end)
+
     createLabel(VisualsTab, "X-Ray, Weather, Sky & World Atmosphere")
     createToggle(VisualsTab, "X-Ray Vision (See-Through Walls)", false, function(val)
         ConfigState.XRay = val
@@ -17038,9 +18961,29 @@ end)()
         end)
     end
 
-    -- SUITE 1: SELF CHAMS (21 Materials, Fill/Outline Swatches, Fill/Outline Transparency, Rainbow, Pulse, Glow Rim)
+    -- SUITE 1: SELF CHAMS (27 Materials incl. Fresnel Glass / Refractive Glass / Overlays, Part Transparency, Strip Textures, Render Mode, Viewmodel & Weapons)
     do
         local SelfChamsBox = UI.createSectionBox(VisualsTab, "Self Chams")
+        local partTransSliderCtrl = nil
+        local SELF_CHAMS_DEF_TRANS = {
+            ["Glass"]            = 0.05,
+            ["Refractive Glass"] = 0.50,
+            ["Frosted Glass"]    = 0.35,
+            ["Crystal Fresnel"]  = 0.14,
+            ["Lightning Force"]  = 0.05,
+            ["Water Fresnel"]    = 0.10,
+            ["Energy Web"]       = 0.08,
+            ["Scanning Grid"]    = 0.08,
+            ["Chrome"]           = 0.04,
+            ["Liquid Metal"]     = 0.02,
+            ["Diamond"]          = 0.38,
+            ["Pearl"]            = 0.22,
+            ["Aura"]             = 0.12,
+            ["Plasma"]           = 0.10,
+            ["Holographic"]      = 0.18,
+            ["Galaxy"]           = 0.10,
+        }
+
         createToggle(SelfChamsBox, "Self Chams", false, function(val)
             ConfigState.SelfChams = val
             if State.applySelfChams then
@@ -17055,7 +18998,7 @@ end)()
                     State.applySelfChams()
                 end
             end,
-            SwatchColor2 = Color3.fromRGB(115, 95, 255),
+            SwatchColor2 = Color3.fromRGB(190, 235, 255),
             OnColorChange2 = function(col)
                 ConfigState.SelfChamsFillColor = col
                 ConfigState.SelfChamsCustomColor = true
@@ -17066,32 +19009,89 @@ end)()
         })
 
         createDropdown(SelfChamsBox, "Chams Material", {
-            "None",
-            "Plastic",
-            "Metal",
-            "Aura",
-            "Neon",
-            "Flat",
+            "Glass",
+            "Refractive Glass",
+            "Frosted Glass",
+            "Crystal Fresnel",
+            "Lightning Force",
+            "Water Fresnel",
+            "Energy Web",
+            "Scanning Grid",
             "Chrome",
             "Liquid Metal",
-            "Gold",
             "Diamond",
-            "Glass",
+            "Pearl",
+            "Aura",
+            "Neon",
+            "Lava",
             "Ice",
             "Obsidian",
-            "Lava",
+            "Gold",
             "Plasma",
             "Toxic",
-            "Ropes",
-            "Rainbow",
             "Holographic",
             "Galaxy",
             "Matrix",
-            "Pearl",
+            "Metal",
+            "Flat",
+            "Plastic",
+            "Ropes",
             "Glossy",
-        }, "Lava", function(opt)
+            "Rainbow",
+            "None",
+        }, "Glass", function(opt)
             ConfigState.SelfChamsMaterial = opt
             ConfigState.SelfChamsCustomColor = false
+            local defT = SELF_CHAMS_DEF_TRANS[opt]
+            if defT ~= nil then
+                ConfigState.SelfChamsPartTrans = defT
+                if partTransSliderCtrl and partTransSliderCtrl.Set then
+                    pcall(partTransSliderCtrl.Set, defT, false)
+                end
+            else
+                ConfigState.SelfChamsPartTrans = 0
+                if partTransSliderCtrl and partTransSliderCtrl.Set then
+                    pcall(partTransSliderCtrl.Set, 0, false)
+                end
+            end
+            if ConfigState.SelfChams and State.applySelfChams then
+                State.applySelfChams()
+            end
+        end)
+
+        createDropdown(SelfChamsBox, "Chams Render Mode", {
+            "Auto (Clean Shader)",
+            "Shader Only",
+            "Outline Glow",
+            "Shader + Fill",
+        }, "Auto (Clean Shader)", function(opt)
+            ConfigState.SelfChamsMode = opt
+            if ConfigState.SelfChams and State.applySelfChams then
+                State.applySelfChams()
+            end
+        end)
+
+        createDropdown(SelfChamsBox, "Overlay Pattern", {
+            "Auto Preset",
+            "None",
+            "Lightning",
+            "Energy",
+            "Water",
+            "Scanning",
+            "Hexagon",
+            "Honeycomb",
+            "Web",
+            "Diamonds",
+            "Scratch",
+        }, "Auto Preset", function(opt)
+            ConfigState.SelfChamsOverlay = opt
+            if ConfigState.SelfChams and State.applySelfChams then
+                State.applySelfChams()
+            end
+        end)
+
+        partTransSliderCtrl = createSlider(SelfChamsBox, "Material Transparency", 0, 0.95, 0.05, 0.05, "", function(val)
+            ConfigState.SelfChamsPartTrans = val
             if ConfigState.SelfChams and State.applySelfChams then
                 State.applySelfChams()
             end
@@ -17104,9 +19104,23 @@ end)()
             end
         end)
 
-        createSlider(SelfChamsBox, "Outline Transparency", 0, 1, 0, 0.05, "", function(val)
+        createSlider(SelfChamsBox, "Outline Transparency", 0, 1, 0.25, 0.05, "", function(val)
             ConfigState.SelfChamsOutlineTrans = val
             if ConfigState.SelfChams and State.applySelfChams then
+                State.applySelfChams()
+            end
+        end)
+
+        createToggle(SelfChamsBox, "Strip Clothing & Textures", true, function(val)
+            ConfigState.SelfChamsStripTextures = val
+            if ConfigState.SelfChams and State.applySelfChams then
+                State.applySelfChams()
+            end
+        end)
+
+        createToggle(SelfChamsBox, "Apply to Weapons/Gear", true, function(val)
+            ConfigState.SelfChamsIncludeWeapons = val
+            if State.applySelfChams then
                 State.applySelfChams()
             end
         end)
@@ -17137,6 +19151,93 @@ end)()
             if ConfigState.SelfChams and State.applySelfChams then
                 State.applySelfChams()
             end
+        end)
+    end
+
+    -- SUITE 1B: SELF EFFECTS (Multi-Choice Body-Tagged VFX + Ground / Ambient Auras)
+    do
+        local SelfEffectsBox = UI.createSectionBox(VisualsTab, "Self Effects")
+        createToggle(SelfEffectsBox, "Enable Self Effects", false, function(val)
+            ConfigState.SelfEffects = val
+            if State.applySelfEffects then
+                State.applySelfEffects()
+            end
+        end, {
+            ShowKeybindBadge = true,
+            SwatchColor = Color3.fromRGB(0, 235, 255),
+            OnColorChange = function(col)
+                ConfigState.SelfEffectsColor1 = col
+                if ConfigState.SelfEffects and State.applySelfEffects then
+                    State.applySelfEffects()
+                end
+            end,
+            SwatchColor2 = Color3.fromRGB(140, 120, 255),
+            OnColorChange2 = function(col)
+                ConfigState.SelfEffectsColor2 = col
+                if ConfigState.SelfEffects and State.applySelfEffects then
+                    State.applySelfEffects()
+                end
+            end,
+        })
+
+        createMultiDropdown(SelfEffectsBox, "Active Effects", {
+            "Plasma Wisps [Left Leg]",
+            "Plasma Wisps [Right Leg]",
+            "Plasma Wisps [Both Legs]",
+            "Soul Flames [Torso]",
+            "Energy Whips [Left Arm]",
+            "Energy Whips [Right Arm]",
+            "Energy Whips [Both Arms]",
+            "Eye Lens Flare [Head]",
+            "Tilted Halo [Head]",
+            "Cyber Crown [Head]",
+            "Seraph Wings [Torso]",
+            "Back Reactor Core [Torso]",
+            "Plasma Pool",
+            "Arcane Floor Sigil",
+            "Pulse Shockwave",
+            "Cryo Mist Field",
+            "Orbiting Star Shards",
+            "Lightning Storm Aura",
+        }, ConfigState.SelfEffectsSelected or {}, nil, function(selectedList)
+            local copy = {}
+            for _, v in ipairs(selectedList or {}) do
+                table.insert(copy, v)
+            end
+            ConfigState.SelfEffectsSelected = copy
+            if State.applySelfEffects then
+                State.applySelfEffects()
+            end
+        end)
+
+        createSlider(SelfEffectsBox, "Effect Scale", 0.4, 2.2, 1.0, 0.05, "x", function(val)
+            ConfigState.SelfEffectsScale = val
+            if ConfigState.SelfEffects and State.applySelfEffects then
+                State.applySelfEffects()
+            end
+        end)
+
+        createSlider(SelfEffectsBox, "Animation Speed", 0.2, 3.0, 1.0, 0.1, "x", function(val)
+            ConfigState.SelfEffectsSpeed = val
+        end)
+
+        createSlider(SelfEffectsBox, "Effect Transparency", 0, 0.9, 0.1, 0.05, "", function(val)
+            ConfigState.SelfEffectsTransparency = val
+            if ConfigState.SelfEffects and State.applySelfEffects then
+                State.applySelfEffects()
+            end
+        end)
+
+        createToggle(SelfEffectsBox, "Rainbow Effects", false, function(val)
+            ConfigState.SelfEffectsRainbow = val
+        end)
+
+        createToggle(SelfEffectsBox, "Pulse Effects", false, function(val)
+            ConfigState.SelfEffectsPulse = val
+        end)
+
+        createToggle(SelfEffectsBox, "Hide Head Effects in 1st Person", true, function(val)
+            ConfigState.SelfEffectsHideFP = val
         end)
     end
 
@@ -17268,6 +19369,13 @@ end)()
             end
         end)
 
+        createToggle(ToolBox, "Strip Weapon Textures", false, function(val)
+            ConfigState.ToolStripTextures = val
+            if State.applyToolVisuals then
+                State.applyToolVisuals()
+            end
+        end)
+
         createDropdown(ToolBox, "Skin Texture", {
             "None",
             "Aurora",
@@ -17308,6 +19416,7 @@ end)()
             "Soft Fill",
             "Solid",
             "Custom",
+            "Shader Only",
         }, "Outline", function(opt)
             ConfigState.ToolChamsStyle = opt
             if State.applyToolVisuals then
@@ -17438,7 +19547,7 @@ end)()
         end)
     end
 
-    -- SUITE 6: SKYBOX & CATALOG SEARCH (21 Presets, Clear Atmosphere, Custom ID, Search Skyboxes)
+    -- SUITE 6: SKYBOX & CATALOG SEARCH (12 Verified 6-Face Cubemaps, Custom 6-Face/Model ID, Horizon Blend, Rotation & Stars)
     do
         local SkyBoxSec = UI.createSectionBox(VisualsTab, "Skybox")
         createToggle(SkyBoxSec, "Skybox", false, function(val)
@@ -17450,29 +19559,27 @@ end)()
 
         createDropdown(SkyBoxSec, "Preset", {
             "Galaxy",
-            "Aurora Galaxy",
-            "Aurora Borealis",
-            "Realistic Space",
-            "Night",
-            "Night Fog",
+            "Neptune",
+            "Aesthetic Night",
             "Red Night",
-            "Scary Red",
             "Sunset",
-            "Sunset With Sun",
-            "Classic Purple",
-            "Purple",
-            "Pink",
-            "Pink Sky",
-            "Anime Island",
-            "Anime",
-            "Clouds",
-            "Realistic Clouds",
-            "Minecraft",
-            "Minecraft Alt",
+            "Oblivion Dusk",
+            "Vaporwave",
+            "Pink Morning",
             "Clear Blue",
+            "Golden Dusk",
+            "Purple Fade",
+            "Pink Fade",
         }, "Galaxy", function(opt)
             ConfigState.SkyboxPreset = opt
             ConfigState.CustomSkyDecalId = ""
+            if State.applyCustomSkybox then
+                State.applyCustomSkybox()
+            end
+        end)
+
+        createToggle(SkyBoxSec, "Horizon Blend Atmosphere", true, function(val)
+            ConfigState.SkyboxHorizonBlend = val
             if State.applyCustomSkybox then
                 State.applyCustomSkybox()
             end
@@ -17485,7 +19592,36 @@ end)()
             end
         end)
 
-        createTextInputRow(SkyBoxSec, "Custom Sky", "Decal / Image ID...", "", function(txt)
+        createToggle(SkyBoxSec, "Celestial Bodies", false, function(val)
+            ConfigState.SkyboxCelestialBodies = val
+            if State.applyCustomSkybox then
+                State.applyCustomSkybox()
+            end
+        end)
+
+        createSlider(SkyBoxSec, "Star Count", 0, 5000, 3000, 250, "", function(val)
+            ConfigState.SkyboxStarCount = val
+            if State.applyCustomSkybox then
+                State.applyCustomSkybox()
+            end
+        end)
+
+        createSlider(SkyBoxSec, "Skybox Rotation", -180, 180, 0, 5, "deg", function(val)
+            ConfigState.SkyboxYaw = val
+            if State.applyCustomSkybox then
+                State.applyCustomSkybox()
+            end
+        end)
+
+        createToggle(SkyBoxSec, "Auto Rotate Sky", false, function(val)
+            ConfigState.SkyboxAutoSpin = val
+        end)
+
+        createSlider(SkyBoxSec, "Rotate Speed", 1, 30, 4, 1, "deg/s", function(val)
+            ConfigState.SkyboxSpinSpeed = val
+        end)
+
+        createTextInputRow(SkyBoxSec, "Custom Sky", "Sky ID or 6 comma IDs...", "", function(txt)
             ConfigState.CustomSkyDecalId = tostring(txt or "")
             if State.applyCustomSkybox then
                 State.applyCustomSkybox()
@@ -17493,7 +19629,7 @@ end)()
         end)
 
         local SearchResultsDropdown
-        local SearchInputBox = createTextInputRow(SkyBoxSec, "Search Skyboxes", "e.g. galaxy, sunset, anime...", "", function(txt)
+        local SearchInputBox = createTextInputRow(SkyBoxSec, "Search Skyboxes", "e.g. galaxy, vaporwave, dusk...", "", function(txt)
             ConfigState.SkySearchQuery = tostring(txt or "")
         end)
 
@@ -17505,12 +19641,18 @@ end)()
                 SearchResultsDropdown.Refresh(results, results[1])
             end
             if results[1] then
-                local idMatch = string.match(results[1], "(%d+)")
-                if idMatch then
-                    ConfigState.CustomSkyDecalId = idMatch
-                    if State.applyCustomSkybox then
-                        State.applyCustomSkybox()
+                local matchedPreset = string.match(results[1], "^(.-)%s*%(")
+                if matchedPreset and matchedPreset ~= "" and matchedPreset ~= "Custom Skybox" then
+                    ConfigState.SkyboxPreset = matchedPreset
+                    ConfigState.CustomSkyDecalId = ""
+                else
+                    local idMatch = string.match(results[1], "(%d+)")
+                    if idMatch then
+                        ConfigState.CustomSkyDecalId = idMatch
                     end
+                end
+                if State.applyCustomSkybox then
+                    State.applyCustomSkybox()
                 end
             end
             notify("Skybox Search", string.format("Found %d skybox match(es) for '%s'", #results, q ~= "" and q or "all"), 3)
@@ -17518,15 +19660,21 @@ end)()
 
         SearchResultsDropdown = createDropdown(SkyBoxSec, "Search Results", {
             "Galaxy (159454299)",
-            "Aurora Galaxy (12064107)",
-            "Sunset (600830446)",
+            "Vaporwave (8631780182)",
+            "Red Night (401664839)",
         }, "Galaxy (159454299)", function(opt)
-            local idMatch = string.match(tostring(opt or ""), "(%d+)")
-            if idMatch then
-                ConfigState.CustomSkyDecalId = idMatch
-                if State.applyCustomSkybox then
-                    State.applyCustomSkybox()
+            local matchedPreset = string.match(tostring(opt or ""), "^(.-)%s*%(")
+            if matchedPreset and matchedPreset ~= "" and matchedPreset ~= "Custom Skybox" then
+                ConfigState.SkyboxPreset = matchedPreset
+                ConfigState.CustomSkyDecalId = ""
+            else
+                local idMatch = string.match(tostring(opt or ""), "(%d+)")
+                if idMatch then
+                    ConfigState.CustomSkyDecalId = idMatch
                 end
+            end
+            if State.applyCustomSkybox then
+                State.applyCustomSkybox()
             end
         end)
     end
@@ -21425,6 +23573,34 @@ end)()
                 silentswitchdelaytime = "SilentSwitchDelayTime",
                 selfchams = "SelfChams",
                 viewmodelarms = "SelfChamsViewmodelArms",
+                materialtransparency = "SelfChamsPartTrans",
+                chamsrendermode = "SelfChamsMode",
+                overlaypattern = "SelfChamsOverlay",
+                stripclothingtextures = "SelfChamsStripTextures",
+                applytoweaponsgear = "SelfChamsIncludeWeapons",
+                selfeffects = "SelfEffects",
+                enableselfeffects = "SelfEffects",
+                activeeffects = "SelfEffectsSelected",
+                effectscale = "SelfEffectsScale",
+                animationspeed = "SelfEffectsSpeed",
+                effecttransparency = "SelfEffectsTransparency",
+                rainboweffects = "SelfEffectsRainbow",
+                pulseeffects = "SelfEffectsPulse",
+                hideheadeffectsin1stperson = "SelfEffectsHideFP",
+                skyboxpreset = "SkyboxPreset",
+                celestialbodies = "SkyboxCelestialBodies",
+                starcount = "SkyboxStarCount",
+                horizonblendatmosphere = "SkyboxHorizonBlend",
+                skyboxrotation = "SkyboxYaw",
+                autorotatesky = "SkyboxAutoSpin",
+                rotatespeed = "SkyboxSpinSpeed",
+                offscreenarrows = "OffscreenArrows",
+                arrowradius = "OffscreenArrowRadius",
+                arrowsize = "OffscreenArrowSize",
+                hitmarker = "Hitmarker",
+                hitsound = "HitSound",
+                hitsoundpreset = "HitSoundPreset",
+                damagepopups = "DamageIndicator",
                 toolvisuals = "ToolVisuals",
                 weaponviewmodelchams = "ToolIncludeViewmodel",
                 chamsfilltrans = "ToolChamsFillTrans",
@@ -21578,6 +23754,7 @@ end)()
             updateLightingEnvironment()
         end
         if State.applySelfChams then State.applySelfChams() end
+        if State.applySelfEffects then State.applySelfEffects() end
         if State.applyLegTrails then State.applyLegTrails() end
         if State.applyToolVisuals then State.applyToolVisuals() end
         if State.applyCustomBloomAndSunRays then State.applyCustomBloomAndSunRays() end
@@ -21898,11 +24075,12 @@ end)()
             "ESP", "Box3DESP", "ESPShowTool", "ESPVisibleCheck", "SkeletonESP", "HealthBarESP", "Tracers",
             "CustomBulletTracers", "BulletTracers", "HitEffectEnabled", "HitSoundEnabled",
             "Crosshair", "CrosshairSpin", "CrosshairPulse", "CrosshairRainbow",
+            "TargetESP", "OffscreenArrows", "Hitmarker", "HitSound", "DamageIndicator",
             "ResolutionEnabled", "XRay", "Fullbright", "NoFog", "Freecam",
             "CustomCamFOV", "InfZoom", "NoclipCam", "Headless", "Korblox",
-            "SelfChams", "LegTrailEnabled", "ToolVisuals", "ToolChams", "ToolGlow",
+            "SelfChams", "SelfEffects", "LegTrailEnabled", "ToolVisuals", "ToolChams", "ToolGlow",
             "BloomEnabled", "SunRaysEnabled", "ColorCorrectionEnabled",
-            "SkyboxEnabled", "SkyboxClearAtmos",
+            "SkyboxEnabled", "SkyboxClearAtmos", "SkyboxAutoSpin", "SkyboxHorizonBlend",
             "LightingAmbientEnabled", "LightingOutdoorEnabled", "LightingShiftBottomEnabled",
             "LightingShiftTopEnabled", "LightingFogColorEnabled", "LightingFogEndEnabled",
             "LightingFogStartEnabled", "LightingExposureEnabled", "LightingBrightnessEnabled",
@@ -21965,8 +24143,11 @@ end)()
         pcall(applyXRayVision, false)
         pcall(applyInstantInteract, false)
         if State.applySelfChams then pcall(State.applySelfChams) end
+        if State.applySelfEffects then pcall(State.applySelfEffects, true) end
         if State.applyLegTrails then pcall(State.applyLegTrails) end
         if State.applyToolVisuals then pcall(State.applyToolVisuals) end
+        if State.clearOffscreenArrows then pcall(State.clearOffscreenArrows) end
+        if State.clearHitFeedbackHUD then pcall(State.clearHitFeedbackHUD) end
         if State.applyLowGraphics then pcall(State.applyLowGraphics, false) end
         if State.applyOptimizeMode then pcall(State.applyOptimizeMode, false) end
         if State.applyPerformanceProfile then pcall(State.applyPerformanceProfile, "Default") end
@@ -22010,14 +24191,20 @@ end)()
                 "CoreXyz_WeatherEmitterPart", "CoreXyz_WeatherGroundPart", "CoreXyz_LightningBoltPool",
                 "CoreXyz_WeatherSunRays", "CoreXyz_WeatherColorCorrection", "CoreXyz_WeatherBloom",
                 "CoreXyz_CustomBloom", "CoreXyz_CustomSunRays", "CoreXyz_CustomCC",
-                "CoreXyz_CustomAtmosphere", "CoreXyz_CustomSky",
-                "CoreXyz_ShaderCC", "CoreXyz_ShaderBloom", "CoreXyz_ShaderAtmo", "CoreXyz_ShaderSunRays",
-                "CoreXYZ_3PT_ESP", "CoreXyz_Tracers", "CoreXyz_TracerFolder", "CoreXyz_HitSound",
+                "CoreXyz_CustomAtmosphere", "CoreXyz_SkyBlendAtmosphere", "CoreXyz_CustomSky",
+                "CoreXyz_SelfEffects", "CoreXyz_ShaderCC", "CoreXyz_ShaderBloom", "CoreXyz_ShaderAtmo",
+                "CoreXyz_ShaderSunRays", "CoreXYZ_3PT_ESP", "CoreXyz_Tracers", "CoreXyz_TracerFolder",
+                "CoreXyz_HitSound", "CoreXyz_FeedbackHitSound",
             }
+            local cam = workspace and workspace.CurrentCamera
             for _, n in ipairs(fxNames) do
                 if workspace then
                     local w = workspace:FindFirstChild(n)
                     if w then w:Destroy() end
+                end
+                if cam then
+                    local c = cam:FindFirstChild(n)
+                    if c then c:Destroy() end
                 end
                 if Lighting then
                     local l = Lighting:FindFirstChild(n)
@@ -22294,7 +24481,11 @@ State.trackConnection(LocalPlayer.CharacterAdded:Connect(function(character)
         State.visualSuitesDirty = true
     end))
     if ConfigState.SelfChams and State.applySelfChams then
-        task.delay(0.5, function() State.applySelfChams() end)
+        task.delay(0.15, function() State.applySelfChams() end)
+        task.delay(0.55, function() State.applySelfChams() end)
+    end
+    if ConfigState.SelfEffects and State.applySelfEffects then
+        task.delay(0.20, function() State.applySelfEffects() end)
     end
     if ConfigState.LegTrailEnabled and State.applyLegTrails then
         task.delay(0.5, function() State.applyLegTrails() end)
@@ -23243,6 +25434,12 @@ do
             return
         end
         pcall(updateOverlayHUD, camera)
+        if State.updateOffscreenArrows then
+            pcall(State.updateOffscreenArrows, camera, safeDt)
+        end
+        if State.updateHitFeedbackHUD then
+            pcall(State.updateHitFeedbackHUD, camera, safeDt)
+        end
         local espBoxOn = ((ConfigState.ESPBoxMode or (ConfigState.Box3DESP and "3D Box" or "Off")) ~= "Off")
         if ConfigState.ESP or ConfigState.TargetESP or espBoxOn or ConfigState.SkeletonESP or ConfigState.HealthBarESP or ConfigState.Tracers then
             State.espAnyWasActive = true
