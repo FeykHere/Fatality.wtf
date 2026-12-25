@@ -467,7 +467,6 @@ local ConfigState = {
     -- Self Chams Suite
     SelfChams = false,
     SelfChamsMaterial = "Glass",
-    SelfChamsMode = "Auto (Clean Shader)",
     SelfChamsOverlay = "Auto Preset",
     SelfChamsPartTrans = 0.05,
     SelfChamsFillColor = Color3.fromRGB(190, 235, 255),
@@ -475,7 +474,6 @@ local ConfigState = {
     SelfChamsCustomColor = false,
     SelfChamsFillTrans = 0.55,
     SelfChamsOutlineTrans = 0.25,
-    SelfChamsStripTextures = true,
     SelfChamsIncludeWeapons = true,
     SelfChamsRainbow = false,
     SelfChamsPulse = false,
@@ -535,13 +533,9 @@ local ConfigState = {
     -- Skybox & Catalog Search Suite
     SkyboxEnabled = false,
     SkyboxPreset = "Galaxy",
-    SkyboxHorizonBlend = true,
     SkyboxClearAtmos = false,
     SkyboxCelestialBodies = false,
     SkyboxStarCount = 3000,
-    SkyboxYaw = 0,
-    SkyboxAutoSpin = false,
-    SkyboxSpinSpeed = 4,
     CustomSkyDecalId = "",
     SkySearchQuery = "",
     -- Lighting Controller Suite
@@ -703,7 +697,6 @@ local State = {
     toolVisualsCache = setmetatable({}, { __mode = "k" }),
     clearedAtmosphereCache = setmetatable({}, { __mode = "k" }),
     suppressedSkyInstances = {},
-    skyboxDynamicYaw = 0,
     visualSuitesDirty = false,
     lowGraphicsCache = setmetatable({}, { __mode = "k" }),
     defaultUseJumpPower = nil,
@@ -12537,6 +12530,9 @@ end)()
                     inst.PantsTemplate = orig.PantsTemplate
                 elseif orig.Kind == "ShirtGraphic" then
                     inst.Graphic = orig.Graphic
+                elseif orig.Kind == "CharacterMesh" then
+                    inst.BaseTextureId = orig.BaseTextureId
+                    inst.OverlayTextureId = orig.OverlayTextureId
                 elseif orig.Kind == "Decal" then
                     inst.Transparency = orig.Transparency
                 elseif orig.Kind == "SpecialMesh" then
@@ -12616,32 +12612,21 @@ end)()
             effectivePartTrans = math.clamp(effectivePartTrans + (pulseOffset * 0.25), 0.02, 0.95)
         end
 
-        local renderMode = ConfigState.SelfChamsMode or "Auto (Clean Shader)"
-        local hlEnabled, hlFillT, hlOutT = false, fillTrans, outTrans
-        if renderMode == "Shader Only" then
-            hlEnabled = false
-        elseif renderMode == "Outline Glow" then
-            hlEnabled = true
-            hlFillT = 1.0
-            hlOutT = math.clamp(baseOutTrans, 0, 1)
-        elseif renderMode == "Shader + Fill" then
-            hlEnabled = true
-            hlFillT = fillTrans
-            hlOutT = outTrans
-        else -- "Auto (Clean Shader)"
-            if preset and preset.CleanShader then
-                if ConfigState.SelfChamsGlowRim then
-                    hlEnabled = true
-                    hlFillT = 1.0
-                    hlOutT = math.clamp(baseOutTrans, 0, 1)
-                else
-                    hlEnabled = false
-                end
-            else
+        local hlEnabled, hlFillT, hlOutT
+        if preset and preset.CleanShader then
+            if ConfigState.SelfChamsGlowRim then
                 hlEnabled = true
+                hlFillT = 1.0
+                hlOutT = math.clamp(baseOutTrans, 0, 1)
+            else
+                hlEnabled = false
                 hlFillT = fillTrans
                 hlOutT = outTrans
             end
+        else
+            hlEnabled = true
+            hlFillT = fillTrans
+            hlOutT = outTrans
         end
 
         if hlEnabled then
@@ -12656,7 +12641,6 @@ end)()
             selfChamsHighlight.Adornee = nil
         end
 
-        local stripTextures = (ConfigState.SelfChamsStripTextures ~= false)
         local includeWeapons = (ConfigState.SelfChamsIncludeWeapons ~= false)
         local toolSuiteActive = ConfigState.ToolVisuals or ConfigState.ToolChams or ConfigState.ToolGlow
 
@@ -12713,10 +12697,8 @@ end)()
                     if desc:IsA("MeshPart") then
                         if overlayTex ~= "" then
                             pcall(function() desc.TextureID = overlayTex end)
-                        elseif stripTextures then
+                        else
                             pcall(function() desc.TextureID = "" end)
-                        elseif existing.TextureID ~= nil then
-                            pcall(function() desc.TextureID = existing.TextureID end)
                         end
                     end
                 end)
@@ -12725,29 +12707,36 @@ end)()
 
         local function shadeSelfMisc(desc)
             if desc:IsA("Shirt") then
-                if stripTextures then
-                    activeMisc[desc] = true
-                    if miscCache[desc] == nil then
-                        miscCache[desc] = { Kind = "Shirt", ShirtTemplate = desc.ShirtTemplate }
-                    end
-                    pcall(function() desc.ShirtTemplate = "" end)
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = { Kind = "Shirt", ShirtTemplate = desc.ShirtTemplate }
                 end
+                pcall(function() desc.ShirtTemplate = "" end)
             elseif desc:IsA("Pants") then
-                if stripTextures then
-                    activeMisc[desc] = true
-                    if miscCache[desc] == nil then
-                        miscCache[desc] = { Kind = "Pants", PantsTemplate = desc.PantsTemplate }
-                    end
-                    pcall(function() desc.PantsTemplate = "" end)
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = { Kind = "Pants", PantsTemplate = desc.PantsTemplate }
                 end
+                pcall(function() desc.PantsTemplate = "" end)
             elseif desc:IsA("ShirtGraphic") then
-                if stripTextures then
-                    activeMisc[desc] = true
-                    if miscCache[desc] == nil then
-                        miscCache[desc] = { Kind = "ShirtGraphic", Graphic = desc.Graphic }
-                    end
-                    pcall(function() desc.Graphic = "" end)
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = { Kind = "ShirtGraphic", Graphic = desc.Graphic }
                 end
+                pcall(function() desc.Graphic = "" end)
+            elseif desc:IsA("CharacterMesh") then
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = {
+                        Kind = "CharacterMesh",
+                        BaseTextureId = desc.BaseTextureId,
+                        OverlayTextureId = desc.OverlayTextureId,
+                    }
+                end
+                pcall(function()
+                    desc.BaseTextureId = 0
+                    desc.OverlayTextureId = 0
+                end)
             elseif desc:IsA("BodyColors") then
                 activeMisc[desc] = true
                 if miscCache[desc] == nil then
@@ -12770,13 +12759,11 @@ end)()
                     desc.TorsoColor3 = fillCol
                 end)
             elseif desc:IsA("Decal") or desc:IsA("Texture") then
-                if stripTextures then
-                    activeMisc[desc] = true
-                    if miscCache[desc] == nil then
-                        miscCache[desc] = { Kind = "Decal", Transparency = desc.Transparency }
-                    end
-                    pcall(function() desc.Transparency = 1 end)
+                activeMisc[desc] = true
+                if miscCache[desc] == nil then
+                    miscCache[desc] = { Kind = "Decal", Transparency = desc.Transparency }
                 end
+                pcall(function() desc.Transparency = 1 end)
             elseif desc:IsA("SpecialMesh") or desc.ClassName == "SpecialMesh" then
                 activeMisc[desc] = true
                 if miscCache[desc] == nil then
@@ -12785,19 +12772,13 @@ end)()
                 pcall(function()
                     if overlayTex ~= "" then
                         desc.TextureId = overlayTex
-                    elseif stripTextures then
+                    else
                         desc.TextureId = ""
-                    elseif miscCache[desc].TextureId ~= nil then
-                        desc.TextureId = miscCache[desc].TextureId
                     end
-                    if stripTextures or (preset and preset.CleanShader) then
-                        desc.VertexColor = Vector3.new(fillCol.R, fillCol.G, fillCol.B)
-                    elseif miscCache[desc].VertexColor ~= nil then
-                        desc.VertexColor = miscCache[desc].VertexColor
-                    end
+                    desc.VertexColor = Vector3.new(fillCol.R, fillCol.G, fillCol.B)
                 end)
             elseif desc:IsA("SurfaceAppearance") then
-                if stripTextures and desc.Parent and selfStrippedSAs[desc] == nil then
+                if desc.Parent and selfStrippedSAs[desc] == nil then
                     selfStrippedSAs[desc] = desc.Parent
                     pcall(function() desc.Parent = selfSAStash end)
                 end
@@ -12915,7 +12896,7 @@ end)()
             end
         end
         for sa, origParent in pairs(selfStrippedSAs) do
-            if (not stripTextures) or (not activePartSet[origParent]) then
+            if not activePartSet[origParent] then
                 if origParent and origParent:IsDescendantOf(game) then
                     pcall(function() sa.Parent = origParent end)
                 else
@@ -13405,7 +13386,7 @@ end)()
         end
 
         local style = ConfigState.ToolChamsStyle or "Outline"
-        if ConfigState.ToolChams and style ~= "Shader Only" then
+        if ConfigState.ToolChams then
             local chamsCol = rainbowColor or ConfigState.ToolChamsColor or Color3.fromRGB(255, 255, 255)
             local cfgFillT = math.clamp(tonumber(ConfigState.ToolChamsFillTrans) or 0.55, 0, 1)
             local cfgOutT = math.clamp(tonumber(ConfigState.ToolChamsOutlineTrans) or 0.0, 0, 1)
@@ -13541,10 +13522,6 @@ end)()
     customSky.Name = "CoreXyz_CustomSky"
     UI.CustomSky = customSky
 
-    local skyBlendAtmos = Lighting:FindFirstChild("CoreXyz_SkyBlendAtmosphere") or Instance.new("Atmosphere")
-    skyBlendAtmos.Name = "CoreXyz_SkyBlendAtmosphere"
-    UI.SkyBlendAtmosphere = skyBlendAtmos
-
     local SKYBOX_PRESET_LIBRARY = {
         ["Galaxy"] = {
             Bk = "rbxassetid://159454299", Dn = "rbxassetid://159454296", Ft = "rbxassetid://159454293",
@@ -13664,7 +13641,7 @@ end)()
             customSky.StarCount = math.clamp(math.floor(tonumber(ConfigState.SkyboxStarCount) or faces.Stars or 3000), 0, 5000)
             customSky.SunTextureId = faces.Sun or "rbxasset://sky/sun.jpg"
             customSky.MoonTextureId = faces.Moon or "rbxasset://sky/moon.jpg"
-            customSky.SkyboxOrientation = Vector3.new(0, tonumber(State.skyboxDynamicYaw or ConfigState.SkyboxYaw or 0) % 360, 0)
+            customSky.SkyboxOrientation = Vector3.zero
         end)
     end
 
@@ -13746,7 +13723,7 @@ end)()
     local function applyCustomSkybox()
         if ConfigState.SkyboxClearAtmos then
             for _, child in ipairs(Lighting:GetChildren()) do
-                if child:IsA("Atmosphere") and child.Name ~= "CoreXyz_CustomAtmosphere" and child.Name ~= "CoreXyz_WeatherAtmosphere" and child.Name ~= "CoreXyz_SkyBlendAtmosphere" then
+                if child:IsA("Atmosphere") and child.Name ~= "CoreXyz_CustomAtmosphere" and child.Name ~= "CoreXyz_WeatherAtmosphere" then
                     if State.clearedAtmosphereCache[child] == nil then
                         State.clearedAtmosphereCache[child] = child.Density
                     end
@@ -13772,7 +13749,6 @@ end)()
                 skyChildConn = nil
             end
             customSky.Parent = nil
-            skyBlendAtmos.Parent = nil
             for skyInst, origParent in pairs(State.suppressedSkyInstances) do
                 if skyInst then
                     pcall(function()
@@ -13799,31 +13775,16 @@ end)()
         end
 
         local customId = string.gsub(tostring(ConfigState.CustomSkyDecalId or ""), "^%s*(.-)%s*$", "%1")
-        local activeSpec = nil
         customSky.Parent = nil
         if customId ~= "" then
-            activeSpec = applySkyboxSpec(customId)
+            applySkyboxSpec(customId)
         else
             local presetName = ConfigState.SkyboxPreset or "Galaxy"
             presetName = LEGACY_SKYBOX_MAP[presetName] or presetName
-            activeSpec = SKYBOX_PRESET_LIBRARY[presetName] or SKYBOX_PRESET_LIBRARY["Galaxy"]
+            local activeSpec = SKYBOX_PRESET_LIBRARY[presetName] or SKYBOX_PRESET_LIBRARY["Galaxy"]
             applySkyboxSpec(activeSpec)
         end
         customSky.Parent = Lighting
-
-        if (ConfigState.SkyboxHorizonBlend ~= false) and (not ConfigState.AtmosphereEnabled) and (not ConfigState.SkyboxClearAtmos) then
-            local hCol = (type(activeSpec) == "table" and activeSpec.HColor) or Color3.fromRGB(140, 145, 185)
-            local hDec = (type(activeSpec) == "table" and activeSpec.HDecay) or Color3.fromRGB(60, 62, 95)
-            skyBlendAtmos.Color = hCol
-            skyBlendAtmos.Decay = hDec
-            skyBlendAtmos.Density = 0.20
-            skyBlendAtmos.Offset = 0.25
-            skyBlendAtmos.Haze = 1.65
-            skyBlendAtmos.Glare = 0
-            skyBlendAtmos.Parent = Lighting
-        else
-            skyBlendAtmos.Parent = nil
-        end
     end
 
     local function searchSkyboxes(query)
@@ -13857,12 +13818,8 @@ end)()
     local function applyCustomAtmosphere()
         if not ConfigState.AtmosphereEnabled then
             customAtmosphere.Parent = nil
-            if ConfigState.SkyboxEnabled then
-                applyCustomSkybox()
-            end
             return
         end
-        skyBlendAtmos.Parent = nil
         customAtmosphere.Color = ConfigState.AtmosphereColor or Color3.fromRGB(200, 195, 225)
         customAtmosphere.Decay = ConfigState.AtmosphereDecay or Color3.fromRGB(92, 60, 14)
         customAtmosphere.Density = math.clamp(ConfigState.AtmosphereDensity or 0.35, 0, 1)
@@ -15119,15 +15076,6 @@ end)()
     local function updateVisualSuitesFrame(safeDt, animClock)
         if ConfigState.SelfEffects then
             updateSelfEffectsFrame(animClock, false)
-        end
-        if ConfigState.SkyboxEnabled and ConfigState.SkyboxAutoSpin and customSky and customSky.Parent == Lighting then
-            local spinDeg = (tonumber(ConfigState.SkyboxSpinSpeed) or 4) * safeDt
-            State.skyboxDynamicYaw = ((State.skyboxDynamicYaw or tonumber(ConfigState.SkyboxYaw) or 0) + spinDeg) % 360
-            pcall(function()
-                customSky.SkyboxOrientation = Vector3.new(0, State.skyboxDynamicYaw, 0)
-            end)
-        elseif ConfigState.SkyboxEnabled then
-            State.skyboxDynamicYaw = tonumber(ConfigState.SkyboxYaw) or 0
         end
 
         visualSuiteTick = visualSuiteTick + safeDt
@@ -19079,18 +19027,6 @@ end)()
             end
         end)
 
-        createDropdown(SelfChamsBox, "Chams Render Mode", {
-            "Auto (Clean Shader)",
-            "Shader Only",
-            "Outline Glow",
-            "Shader + Fill",
-        }, "Auto (Clean Shader)", function(opt)
-            ConfigState.SelfChamsMode = opt
-            if ConfigState.SelfChams and State.applySelfChams then
-                State.applySelfChams()
-            end
-        end)
-
         createDropdown(SelfChamsBox, "Overlay Pattern", {
             "Auto Preset",
             "None",
@@ -19126,13 +19062,6 @@ end)()
 
         createSlider(SelfChamsBox, "Outline Transparency", 0, 1, 0.25, 0.05, "", function(val)
             ConfigState.SelfChamsOutlineTrans = val
-            if ConfigState.SelfChams and State.applySelfChams then
-                State.applySelfChams()
-            end
-        end)
-
-        createToggle(SelfChamsBox, "Strip Clothing & Textures", true, function(val)
-            ConfigState.SelfChamsStripTextures = val
             if ConfigState.SelfChams and State.applySelfChams then
                 State.applySelfChams()
             end
@@ -19436,7 +19365,6 @@ end)()
             "Soft Fill",
             "Solid",
             "Custom",
-            "Shader Only",
         }, "Outline", function(opt)
             ConfigState.ToolChamsStyle = opt
             if State.applyToolVisuals then
@@ -19598,13 +19526,6 @@ end)()
             end
         end)
 
-        createToggle(SkyBoxSec, "Horizon Blend Atmosphere", true, function(val)
-            ConfigState.SkyboxHorizonBlend = val
-            if State.applyCustomSkybox then
-                State.applyCustomSkybox()
-            end
-        end)
-
         createToggle(SkyBoxSec, "Clear Atmosphere", false, function(val)
             ConfigState.SkyboxClearAtmos = val
             if State.applyCustomSkybox then
@@ -19624,21 +19545,6 @@ end)()
             if State.applyCustomSkybox then
                 State.applyCustomSkybox()
             end
-        end)
-
-        createSlider(SkyBoxSec, "Skybox Rotation", -180, 180, 0, 5, "deg", function(val)
-            ConfigState.SkyboxYaw = val
-            if State.applyCustomSkybox then
-                State.applyCustomSkybox()
-            end
-        end)
-
-        createToggle(SkyBoxSec, "Auto Rotate Sky", false, function(val)
-            ConfigState.SkyboxAutoSpin = val
-        end)
-
-        createSlider(SkyBoxSec, "Rotate Speed", 1, 30, 4, 1, "deg/s", function(val)
-            ConfigState.SkyboxSpinSpeed = val
         end)
 
         createTextInputRow(SkyBoxSec, "Custom Sky", "Sky ID or 6 comma IDs...", "", function(txt)
@@ -23596,9 +23502,7 @@ end)()
                 selfchams = "SelfChams",
                 viewmodelarms = "SelfChamsViewmodelArms",
                 materialtransparency = "SelfChamsPartTrans",
-                chamsrendermode = "SelfChamsMode",
                 overlaypattern = "SelfChamsOverlay",
-                stripclothingtextures = "SelfChamsStripTextures",
                 applytoweaponsgear = "SelfChamsIncludeWeapons",
                 selfeffects = "SelfEffects",
                 enableselfeffects = "SelfEffects",
@@ -23612,10 +23516,6 @@ end)()
                 skyboxpreset = "SkyboxPreset",
                 celestialbodies = "SkyboxCelestialBodies",
                 starcount = "SkyboxStarCount",
-                horizonblendatmosphere = "SkyboxHorizonBlend",
-                skyboxrotation = "SkyboxYaw",
-                autorotatesky = "SkyboxAutoSpin",
-                rotatespeed = "SkyboxSpinSpeed",
                 offscreenarrows = "OffscreenArrows",
                 arrowradius = "OffscreenArrowRadius",
                 arrowsize = "OffscreenArrowSize",
@@ -24102,7 +24002,7 @@ end)()
             "CustomCamFOV", "InfZoom", "NoclipCam", "Headless", "Korblox",
             "SelfChams", "SelfEffects", "LegTrailEnabled", "ToolVisuals", "ToolChams", "ToolGlow",
             "BloomEnabled", "SunRaysEnabled", "ColorCorrectionEnabled",
-            "SkyboxEnabled", "SkyboxClearAtmos", "SkyboxAutoSpin", "SkyboxHorizonBlend",
+            "SkyboxEnabled", "SkyboxClearAtmos",
             "LightingAmbientEnabled", "LightingOutdoorEnabled", "LightingShiftBottomEnabled",
             "LightingShiftTopEnabled", "LightingFogColorEnabled", "LightingFogEndEnabled",
             "LightingFogStartEnabled", "LightingExposureEnabled", "LightingBrightnessEnabled",
