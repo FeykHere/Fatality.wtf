@@ -241,9 +241,18 @@ do
     local okHui, huiRes = pcall(function()
         return type(gethui) == "function" and gethui() or nil
     end)
+    local isSafeHiddenUi = false
+    if okHui and typeof(huiRes) == "Instance" then
+        local okSafe, safeFlag = pcall(function()
+            return huiRes ~= CoreGui and not huiRes:IsDescendantOf(CoreGui)
+        end)
+        isSafeHiddenUi = okSafe and safeFlag == true
+    end
     local playerGui = LocalPlayer and (LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5))
-    -- Prefer PlayerGui so Identity-2 UI input callbacks (MouseButton1Click) never throw 'lacking capability Plugin' when parenting notifications or ESP
-    if playerGui then
+    -- Prefer safe HiddenUI first; otherwise keep PlayerGui ahead of raw CoreGui so Identity-2 UI callbacks never throw 'lacking capability Plugin'
+    if isSafeHiddenUi then
+        guiParent = huiRes
+    elseif playerGui then
         guiParent = playerGui
     elseif okHui and huiRes then
         guiParent = huiRes
@@ -964,6 +973,7 @@ do
         ScreenGui.ClipToDeviceSafeArea = false
     end)
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    ScreenGui.DisplayOrder = 2147483647
     ScreenGui.Parent = guiParent
     UI.ScreenGui = ScreenGui
 
@@ -6339,6 +6349,11 @@ local SVB_Engine = {}
 local SVB_Ctx = {
     COURT = {
         FloorY = 40.0,
+        OriginX = 0,
+        OriginZ = 0,
+        AxisMode = "X",
+        GroundedFloorY = nil,
+        CalibratedAt = 0,
         HalfLength = 53.5714,
         HalfWidth = 30.3571,
         ServingLineX = 44.6428,
@@ -6396,6 +6411,10 @@ local SVB_Ctx = {
         Set = nil,
         Bump = nil,
         Body = nil,
+        Spike = nil,
+        Block = nil,
+        Serve = nil,
+        Dive = nil,
         ReceiveReach = nil,
         ReceiveReachUp = nil,
         capturedPlayer = false,
@@ -6441,6 +6460,12 @@ local SVB_Ctx = {
         phase = "Live",
         servingSide = nil,
     },
+    observedActSchema = {},
+    ballPool = {},
+    netPool = {},
+    ballScanAt = 0,
+    netScanAt = 0,
+    ballListenerAttached = false,
     svbConns = {},
     envRoot = (type(getgenv) == "function" and getgenv()) or _G,
     isInternalActFire = false,
@@ -6469,7 +6494,7 @@ function SVB_Engine.safeRequireChild(parent, name)
     local child = parent:FindFirstChild(name)
     if not child or not child:IsA("ModuleScript") then return nil end
     local ok, res = pcall(require, child)
-    if ok and type(res) == "table" then
+    if ok and (type(res) == "table" or type(res) == "function") then
         return res
     end
     return nil
@@ -6497,6 +6522,189 @@ end
         lastEligibleAt = {},
     }
 
+    local function toCourtLocal(worldPos)
+        local dx = worldPos.X - (COURT.OriginX or 0)
+        local dz = worldPos.Z - (COURT.OriginZ or 0)
+        if COURT.AxisMode == "Z" then
+            return Vector3.new(dz, worldPos.Y, dx)
+        end
+        return Vector3.new(dx, worldPos.Y, dz)
+    end
+    SVB_Engine.toCourtLocal = toCourtLocal
+
+    local function fromCourtLocal(lx, wy, lz)
+        local ox, oz = COURT.OriginX or 0, COURT.OriginZ or 0
+        if COURT.AxisMode == "Z" then
+            return Vector3.new(ox + lz, wy, oz + lx)
+        end
+        return Vector3.new(ox + lx, wy, oz + lz)
+    end
+    SVB_Engine.fromCourtLocal = fromCourtLocal
+
+    local function toCourtVel(vel)
+        if COURT.AxisMode == "Z" then
+            return Vector3.new(vel.Z, vel.Y, vel.X)
+        end
+        return vel
+    end
+
+    local function fromCourtDir(dx, dy, dz)
+        if COURT.AxisMode == "Z" then
+            return Vector3.new(dz, dy, dx)
+        end
+        return Vector3.new(dx, dy, dz)
+    end
+
+    local function unfreezeIfNeeded(tbl)
+        if type(tbl) ~= "table" then return end
+        if type(table.isfrozen) == "function" and table.isfrozen(tbl) then
+            local setro = rawget(_G, "setreadonly") or (type(getgenv) == "function" and getgenv().setreadonly)
+            if type(setro) == "function" then
+                pcall(setro, tbl, false)
+            end
+        end
+    end
+
+    local function safeWrite(tbl, key, val)
+        if type(tbl) ~= "table" then return false end
+        unfreezeIfNeeded(tbl)
+        if type(table.isfrozen) == "function" and table.isfrozen(tbl) then
+            return false
+        end
+        return pcall(function() tbl[key] = val end)
+    end
+
+    local function isValidNetCandidate(inst)
+        if not inst or not inst:IsA("BasePart") or not inst.Parent then return false end
+        if inst:IsDescendantOf(workspace) == false then return false end
+        local visFolder = workspace:FindFirstChild("CoreXyz_SVB_3DVisuals")
+        if visFolder and inst:IsDescendantOf(visFolder) then return false end
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl.Character and inst:IsDescendantOf(pl.Character) then return false end
+        end
+        local nl = string.lower(inst.Name)
+        local pl = inst.Parent and string.lower(inst.Parent.Name) or ""
+        local nameMatch = string.find(nl, "net", 1, true) or pl == "net" or string.find(pl, "volleyballnet", 1, true) or string.find(pl, "courtnet", 1, true)
+        if not nameMatch then return false end
+        if string.find(nl, "planet", 1, true) or string.find(nl, "magnet", 1, true) or string.find(nl, "cabinet", 1, true) or string.find(nl, "banner", 1, true) or string.find(nl, "button", 1, true) then
+            return false
+        end
+        local sx, sy, sz = inst.Size.X, inst.Size.Y, inst.Size.Z
+        local longSpan = math.max(sx, sz)
+        local thinSpan = math.min(sx, sz)
+        return longSpan >= 16 and longSpan <= 130 and thinSpan <= 10 and sy >= 1.0 and sy <= 25
+    end
+
+    local function refreshNetPool(now)
+        if (now - (SVB_Ctx.netScanAt or 0)) < 1.8 and #SVB_Ctx.netPool > 0 then
+            return
+        end
+        SVB_Ctx.netScanAt = now
+        local pool = {}
+        local seen = {}
+        local function checkTree(root)
+            if not root then return end
+            for _, d in ipairs(root:GetDescendants()) do
+                if isValidNetCandidate(d) and not seen[d] then
+                    seen[d] = true
+                    table.insert(pool, d)
+                end
+            end
+        end
+        for _, cname in ipairs({ "Court", "Courts", "Match", "Arena", "Lobby", "Game", "Map", "Stadium", "Volleyball" }) do
+            checkTree(workspace:FindFirstChild(cname))
+        end
+        for _, ch in ipairs(workspace:GetChildren()) do
+            if isValidNetCandidate(ch) and not seen[ch] then
+                seen[ch] = true
+                table.insert(pool, ch)
+            end
+        end
+        if #pool == 0 then
+            checkTree(workspace)
+        end
+        SVB_Ctx.netPool = pool
+    end
+
+    local function calibrateCourtRuntime(now, myHRP, myHum, ballPos)
+        if not myHRP then return end
+        local originVec = Vector3.new(COURT.OriginX or 0, COURT.FloorY or 40, COURT.OriginZ or 0)
+        local farFromOrigin = (myHRP.Position - originVec).Magnitude > 110
+        if not farFromOrigin and (now - (COURT.CalibratedAt or 0)) < 0.65 then
+            return
+        end
+        COURT.CalibratedAt = now
+
+        -- 1. Grounded floor raycast (only accepts large floor surfaces >= 12 studs)
+        local rcParams = RaycastParams.new()
+        rcParams.FilterType = Enum.RaycastFilterType.Exclude
+        local excl = {}
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl.Character then table.insert(excl, pl.Character) end
+        end
+        for _, bp in ipairs(SVB_Ctx.ballPool) do
+            if bp and bp.Parent then table.insert(excl, bp) end
+        end
+        local vf = workspace:FindFirstChild("CoreXyz_SVB_3DVisuals")
+        if vf then table.insert(excl, vf) end
+        rcParams.FilterDescendantsInstances = excl
+        local fHit = workspace:Raycast(myHRP.Position + Vector3.new(0, 1.5, 0), Vector3.new(0, -18, 0), rcParams)
+        if fHit and fHit.Instance and fHit.Normal.Y > 0.85 and math.max(fHit.Instance.Size.X, fHit.Instance.Size.Z) >= 12 then
+            if (myHum and myHum.FloorMaterial ~= Enum.Material.Air) or not COURT.GroundedFloorY then
+                COURT.GroundedFloorY = fHit.Position.Y
+            end
+        end
+
+        -- 2. Detect nearest active court net near player
+        refreshNetPool(now)
+        local refPt = ballPos and ((myHRP.Position - ballPos).Magnitude < 120 and myHRP.Position:Lerp(ballPos, 0.35) or myHRP.Position) or myHRP.Position
+        local bestNet, bestNetDist = nil, 115
+        for i = #SVB_Ctx.netPool, 1, -1 do
+            local np = SVB_Ctx.netPool[i]
+            if not np or not np.Parent then
+                table.remove(SVB_Ctx.netPool, i)
+            else
+                local d = (Vector2.new(np.Position.X, np.Position.Z) - Vector2.new(refPt.X, refPt.Z)).Magnitude
+                if d < bestNetDist and math.abs(np.Position.Y - myHRP.Position.Y) < 35 then
+                    bestNetDist = d
+                    bestNet = np
+                end
+            end
+        end
+
+        if bestNet then
+            COURT.OriginX = bestNet.Position.X
+            COURT.OriginZ = bestNet.Position.Z
+            COURT.AxisMode = (bestNet.Size.X > bestNet.Size.Z * 1.3) and "Z" or "X"
+            local span = math.max(bestNet.Size.X, bestNet.Size.Z)
+            if span >= 20 and span <= 95 then
+                COURT.NetHalfWidth = span * 0.5
+                COURT.HalfWidth = math.max(COURT.HalfWidth, COURT.NetHalfWidth)
+            end
+            local netTop = bestNet.Position.Y + bestNet.Size.Y * 0.5
+            if COURT.GroundedFloorY and netTop > (COURT.GroundedFloorY + 2.5) and (netTop - COURT.GroundedFloorY) <= 18 then
+                COURT.FloorY = COURT.GroundedFloorY
+                COURT.NetTopY = netTop
+            elseif netTop > 5 then
+                COURT.NetTopY = netTop
+                if math.abs(COURT.NetTopY - COURT.FloorY) > 16 or math.abs(COURT.NetTopY - COURT.FloorY) < 4 then
+                    COURT.FloorY = COURT.NetTopY - 8.5
+                end
+            end
+        else
+            local flatOrigDist = Vector2.new(myHRP.Position.X, myHRP.Position.Z).Magnitude
+            if flatOrigDist <= 75 then
+                COURT.OriginX = 0
+                COURT.OriginZ = 0
+                COURT.AxisMode = "X"
+            end
+            if COURT.GroundedFloorY and (flatOrigDist > 80 or math.abs(COURT.GroundedFloorY - COURT.FloorY) > 2.2) then
+                COURT.FloorY = COURT.GroundedFloorY
+                COURT.NetTopY = COURT.FloorY + 8.5
+            end
+        end
+    end
+
     local function syncCourtConstantsFromModules()
         local cfg = cachedModules.Config
         if type(cfg) == "table" then
@@ -6514,6 +6722,14 @@ end
                 COURT.HalfWidth = tonumber(cfg.Court.HalfWidth) or COURT.HalfWidth
                 COURT.NetTopY = tonumber(cfg.Court.NetTopY) or COURT.NetTopY
                 COURT.NetHalfWidth = tonumber(cfg.Court.NetHalfWidth) or COURT.NetHalfWidth
+                local orig = cfg.Court.Origin or cfg.Court.Center
+                if typeof(orig) == "Vector3" then
+                    COURT.OriginX = orig.X
+                    COURT.OriginZ = orig.Z
+                elseif typeof(orig) == "CFrame" then
+                    COURT.OriginX = orig.Position.X
+                    COURT.OriginZ = orig.Position.Z
+                end
             end
         end
         local bs = cachedModules.BallSim
@@ -6557,6 +6773,10 @@ end
                 origCache.Set = copyReachShape(cfg.Reach.Set)
                 origCache.Bump = copyReachShape(cfg.Reach.Bump)
                 origCache.Body = copyReachShape(cfg.Reach.Body)
+                origCache.Spike = copyReachShape(cfg.Reach.Spike)
+                origCache.Block = copyReachShape(cfg.Reach.Block)
+                origCache.Serve = copyReachShape(cfg.Reach.Serve)
+                origCache.Dive = copyReachShape(cfg.Reach.Dive)
                 if type(cfg.Receive) == "table" then
                     origCache.ReceiveReach = cfg.Receive.Reach
                     origCache.ReceiveReachUp = cfg.Receive.ReachUp
@@ -6577,26 +6797,120 @@ end
         end
     end
 
-    local function resolveTeamSideFromInstance(inst, posX)
-        local t = inst and inst:GetAttribute("Team")
+    local function resolveTeamSideFromInstance(inst, posOrX)
+        local t = inst and (inst:GetAttribute("Team") or inst:GetAttribute("Side") or inst:GetAttribute("CourtSide"))
+        local plObj = nil
+        if t == nil and typeof(inst) == "Instance" then
+            if inst:IsA("Model") then
+                plObj = Players:GetPlayerFromCharacter(inst)
+            elseif inst:IsA("Player") then
+                plObj = inst
+            end
+            if plObj then
+                t = plObj:GetAttribute("Team") or plObj:GetAttribute("Side") or plObj:GetAttribute("CourtSide")
+                if t == nil and plObj.Team then
+                    t = plObj.Team.Name
+                end
+            end
+        end
         local cfg = cachedModules.Config
-        if t and type(cfg) == "table" and type(cfg.Teams) == "table" and cfg.Teams[t] and type(cfg.Teams[t].Side) == "number" then
+        if t ~= nil and type(cfg) == "table" and type(cfg.Teams) == "table" and cfg.Teams[t] and type(cfg.Teams[t].Side) == "number" then
             return cfg.Teams[t].Side, t
         end
-        if type(t) == "string" then
+        if type(t) == "number" then
+            if t == -1 or t == 1 then return t, t end
+            if t == 2 then return 1, t end
+        elseif type(t) == "string" then
             local tl = string.lower(t)
-            if tl == "home" or tl == "left" or tl == "blue" or tl == "a" then
+            if tl == "home" or tl == "left" or tl == "blue" or tl == "a" or tl == "team1" or tl == "teama" or tl == "1" then
                 return -1, t
-            elseif tl == "away" or tl == "right" or tl == "red" or tl == "b" then
+            elseif tl == "away" or tl == "right" or tl == "red" or tl == "b" or tl == "team2" or tl == "teamb" or tl == "2" then
                 return 1, t
             end
         end
-        if posX then
-            return (posX < 0) and -1 or 1, t
+        if typeof(posOrX) == "Vector3" then
+            local lp = toCourtLocal(posOrX)
+            return (lp.X < 0) and -1 or 1, t
+        elseif type(posOrX) == "number" then
+            return ((posOrX - (COURT.OriginX or 0)) < 0) and -1 or 1, t
         end
         return nil, t
     end
     SVB_Engine.resolveTeamSideFromInstance = resolveTeamSideFromInstance
+
+    local function handleBallSyncPacket(a1, a2, a3)
+        if SVB.Unloaded then return end
+        local pkt, fallbackVel = nil, nil
+        if type(a1) == "table" then
+            pkt = a1
+        elseif type(a2) == "table" then
+            pkt = a2
+        elseif typeof(a1) == "Vector3" then
+            pkt = { p = a1, v = (typeof(a2) == "Vector3" and a2) or (typeof(a3) == "Vector3" and a3) or nil }
+        elseif typeof(a2) == "Vector3" then
+            pkt = { p = a2, v = (typeof(a3) == "Vector3" and a3) or nil }
+        end
+        if type(pkt) ~= "table" then return end
+
+        local clk = os.clock()
+        liveBallState.lastSyncTick = clk
+        local bp = pkt.p or pkt.pos or pkt.position or pkt.P or pkt.Pos or (typeof(pkt.cf) == "CFrame" and pkt.cf.Position) or (typeof(pkt.CFrame) == "CFrame" and pkt.CFrame.Position)
+        local bv = pkt.v or pkt.vel or pkt.velocity or pkt.V or pkt.Vel or fallbackVel
+        if typeof(bp) == "Vector3" then
+            liveBallState.pos = bp
+        end
+        if typeof(bv) == "Vector3" then
+            liveBallState.vel = bv
+        end
+        if pkt.phase then
+            liveBallState.phase = tostring(pkt.phase)
+        end
+        local actName = tostring(pkt.action or pkt.act or pkt.kind or "")
+        if actName ~= "" then
+            liveBallState.lastActionKind = actName
+        end
+        local actor = pkt.by or pkt.ridBy or pkt.player or pkt.actor
+        if actor ~= nil then
+            liveBallState.lastTouchPlayer = actor
+            local touchSide, touchTeam = nil, nil
+            if typeof(actor) == "Instance" then
+                local actorPos = nil
+                if actor:IsA("Player") and actor.Character then
+                    local aHrp = actor.Character:FindFirstChild("HumanoidRootPart")
+                    actorPos = aHrp and aHrp.Position
+                elseif actor:IsA("Model") then
+                    local aHrp = actor:FindFirstChild("HumanoidRootPart")
+                    actorPos = aHrp and aHrp.Position
+                end
+                touchSide, touchTeam = resolveTeamSideFromInstance(actor, actorPos or (typeof(bp) == "Vector3" and bp or nil))
+            end
+            if touchTeam ~= nil then
+                liveBallState.lastTouchTeam = touchTeam
+            end
+            if touchSide ~= nil then
+                if liveBallState.lastTouchSide ~= touchSide then
+                    liveBallState.touchesOnSide = 1
+                else
+                    liveBallState.touchesOnSide = math.min((liveBallState.touchesOnSide or 0) + 1, 4)
+                end
+                liveBallState.lastTouchSide = touchSide
+                liveBallState.currentBallSide = touchSide
+            end
+        end
+        if actName == "set" or actName == "bump" then
+            if actName == "set" then
+                liveBallState.lastSetBy = actor
+                liveBallState.lastSetAt = clk
+            end
+        elseif actName == "slap" or actName == "serve" then
+            liveBallState.lastSetBy = nil
+            liveBallState.lastSetAt = 0
+        end
+        if (actName ~= "" or pkt.hit == true) and typeof(bp) == "Vector3" and SVB_Engine.triggerHitEffectAt then
+            local isPow = (typeof(bv) == "Vector3" and bv.Magnitude >= 66) or (pkt.pt and tonumber(pkt.pt) and tonumber(pkt.pt) <= 18) or actName == "slap"
+            SVB_Engine.triggerHitEffectAt(bp, isPow)
+        end
+    end
 
     local function resolveGameRemotes()
         local now = os.clock()
@@ -6605,75 +6919,38 @@ end
         end
         cachedRemotes.scannedAt = now
         if not ReplicatedStorage then return end
-        local remFolder = ReplicatedStorage:FindFirstChild("Remotes")
-        if not remFolder then return end
-        cachedRemotes.Act = remFolder:FindFirstChild("Act") or cachedRemotes.Act
-        cachedRemotes.ActFast = remFolder:FindFirstChild("ActFast") or cachedRemotes.ActFast
-        local ballSync = remFolder:FindFirstChild("BallSync")
+        local remFolder = ReplicatedStorage:FindFirstChild("Remotes") or ReplicatedStorage
+        cachedRemotes.Act = remFolder:FindFirstChild("Act") or ReplicatedStorage:FindFirstChild("Act") or cachedRemotes.Act
+        cachedRemotes.ActFast = remFolder:FindFirstChild("ActFast") or ReplicatedStorage:FindFirstChild("ActFast") or cachedRemotes.ActFast
+        if not cachedRemotes.Act or not cachedRemotes.ActFast then
+            for _, ch in ipairs(remFolder:GetChildren()) do
+                if ch:IsA("RemoteEvent") or ch:IsA("UnreliableRemoteEvent") then
+                    local nl = string.lower(ch.Name)
+                    if not cachedRemotes.Act and (nl == "act" or nl == "action" or nl == "gameplayaction") then
+                        cachedRemotes.Act = ch
+                    elseif not cachedRemotes.ActFast and (nl == "actfast" or nl == "fastact") then
+                        cachedRemotes.ActFast = ch
+                    end
+                end
+            end
+        end
+
+        if SVB_Engine.ensureSVBNamecallHook and (SVB.SilentAim or SVB.AutoSpike or SVB.AutoServe or SVB.AutoSet or SVB.AutoReceive or SVB.AutoBlock or SVB.AutoDive or SVB.AutoPlay or SVB.BallHitbox) then
+            pcall(SVB_Engine.ensureSVBNamecallHook)
+        end
+
+        local ballSync = remFolder:FindFirstChild("BallSync") or ReplicatedStorage:FindFirstChild("BallSync")
         if ballSync and ballSync ~= cachedRemotes.BallSync and (ballSync:IsA("RemoteEvent") or ballSync:IsA("UnreliableRemoteEvent")) then
             cachedRemotes.BallSync = ballSync
             pcall(function()
-                SVB_Engine.trackConn(ballSync.OnClientEvent:Connect(function(pkt)
-                    if type(pkt) ~= "table" or SVB.Unloaded then return end
-                    local clk = os.clock()
-                    liveBallState.lastSyncTick = clk
-                    local bp = pkt.p or pkt.pos or pkt.position
-                    local bv = pkt.v or pkt.vel or pkt.velocity
-                    if typeof(bp) == "Vector3" then
-                        liveBallState.pos = bp
-                    end
-                    if typeof(bv) == "Vector3" then
-                        liveBallState.vel = bv
-                    end
-                    if pkt.phase then
-                        liveBallState.phase = tostring(pkt.phase)
-                    end
-                    local actName = tostring(pkt.action or pkt.act or pkt.kind or "")
-                    if actName ~= "" then
-                        liveBallState.lastActionKind = actName
-                    end
-                    local actor = pkt.by or pkt.ridBy
-                    if actor ~= nil then
-                        liveBallState.lastTouchPlayer = actor
-                        local touchSide, touchTeam = nil, nil
-                        if typeof(actor) == "Instance" then
-                            local actorPosX = nil
-                            if actor:IsA("Player") and actor.Character then
-                                local aHrp = actor.Character:FindFirstChild("HumanoidRootPart")
-                                actorPosX = aHrp and aHrp.Position.X
-                            elseif actor:IsA("Model") then
-                                local aHrp = actor:FindFirstChild("HumanoidRootPart")
-                                actorPosX = aHrp and aHrp.Position.X
-                            end
-                            touchSide, touchTeam = resolveTeamSideFromInstance(actor, actorPosX or (typeof(bp) == "Vector3" and bp.X or nil))
-                        end
-                        if touchTeam ~= nil then
-                            liveBallState.lastTouchTeam = touchTeam
-                        end
-                        if touchSide ~= nil then
-                            if liveBallState.lastTouchSide ~= touchSide then
-                                liveBallState.touchesOnSide = 1
-                            else
-                                liveBallState.touchesOnSide = math.min((liveBallState.touchesOnSide or 0) + 1, 4)
-                            end
-                            liveBallState.lastTouchSide = touchSide
-                            liveBallState.currentBallSide = touchSide
-                        end
-                    end
-                    if actName == "set" or actName == "bump" then
-                        if actName == "set" then
-                            liveBallState.lastSetBy = actor
-                            liveBallState.lastSetAt = clk
-                        end
-                    elseif actName == "slap" or actName == "serve" then
-                        liveBallState.lastSetBy = nil
-                        liveBallState.lastSetAt = 0
-                    end
-                    if (actName ~= "" or pkt.hit == true) and typeof(bp) == "Vector3" and SVB_Engine.triggerHitEffectAt then
-                        local isPow = (typeof(bv) == "Vector3" and bv.Magnitude >= 66) or (pkt.pt and tonumber(pkt.pt) and tonumber(pkt.pt) <= 18) or actName == "slap"
-                        SVB_Engine.triggerHitEffectAt(bp, isPow)
-                    end
-                end))
+                SVB_Engine.trackConn(ballSync.OnClientEvent:Connect(handleBallSyncPacket))
+            end)
+        end
+        local ballRem = remFolder:FindFirstChild("Ball") or ReplicatedStorage:FindFirstChild("Ball")
+        if ballRem and ballRem ~= ballSync and ballRem ~= cachedRemotes.Ball and (ballRem:IsA("RemoteEvent") or ballRem:IsA("UnreliableRemoteEvent")) then
+            cachedRemotes.Ball = ballRem
+            pcall(function()
+                SVB_Engine.trackConn(ballRem.OnClientEvent:Connect(handleBallSyncPacket))
             end)
         end
     end
@@ -6692,14 +6969,15 @@ end
 
     local function applyScaledReach(shapeTbl, origShape, scale)
         if type(shapeTbl) ~= "table" or type(origShape) ~= "table" then return end
+        unfreezeIfNeeded(shapeTbl)
         if type(origShape.Radius) == "number" then
-            shapeTbl.Radius = origShape.Radius * scale
+            safeWrite(shapeTbl, "Radius", origShape.Radius * scale)
         end
         if typeof(origShape.A) == "Vector2" then
-            shapeTbl.A = Vector2.new(origShape.A.X * scale, origShape.A.Y * scale)
+            safeWrite(shapeTbl, "A", Vector2.new(origShape.A.X * scale, origShape.A.Y * scale))
         end
         if typeof(origShape.B) == "Vector2" then
-            shapeTbl.B = Vector2.new(origShape.B.X * scale, origShape.B.Y * scale)
+            safeWrite(shapeTbl, "B", Vector2.new(origShape.B.X * scale, origShape.B.Y * scale))
         end
     end
 
@@ -6709,27 +6987,35 @@ end
         local cfg = cachedModules.Config
         if type(cfg) ~= "table" then return end
 
-        local aiForceNoSlow = (SVB.AutoPlay and (SVB.AIStyle == "Aggressive")) and not forceRestore
+        local aiForceNoSlow = (SVB.AutoPlay and ((SVB.AIStyle or "Aggressive") == "Aggressive")) and not forceRestore
         local mult = (SVB.BallHitbox and not forceRestore) and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
 
         if type(cfg.Reach) == "table" and origCache.capturedReach then
+            unfreezeIfNeeded(cfg.Reach)
             local slapScale = (SVB.BallHitbox and not forceRestore and (actionHitboxEnabled("Slap") or actionHitboxEnabled("Block") or actionHitboxEnabled("Serve"))) and mult or 1.0
             local setScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Set")) and mult or 1.0
             local bumpScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Bump")) and mult or 1.0
             local diveScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Dive")) and mult or 1.0
+            local spikeScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Slap")) and mult or 1.0
+            local blockScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Block")) and mult or 1.0
+            local serveScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Serve")) and mult or 1.0
 
             applyScaledReach(cfg.Reach.Slap, origCache.Slap, slapScale)
             applyScaledReach(cfg.Reach.Set, origCache.Set, setScale)
             applyScaledReach(cfg.Reach.Bump, origCache.Bump, bumpScale)
+            applyScaledReach(cfg.Reach.Spike, origCache.Spike, spikeScale)
+            applyScaledReach(cfg.Reach.Block, origCache.Block, blockScale)
+            applyScaledReach(cfg.Reach.Serve, origCache.Serve, serveScale)
+            applyScaledReach(cfg.Reach.Dive, origCache.Dive, diveScale)
             if type(cfg.Reach.Body) == "table" and type(origCache.Body) == "table" and origCache.Body.Radius then
-                cfg.Reach.Body.Radius = origCache.Body.Radius * math.max(bumpScale, diveScale)
+                safeWrite(cfg.Reach.Body, "Radius", origCache.Body.Radius * math.max(bumpScale, diveScale))
             end
             if type(cfg.Receive) == "table" then
                 if type(origCache.ReceiveReach) == "number" then
-                    cfg.Receive.Reach = origCache.ReceiveReach * diveScale
+                    safeWrite(cfg.Receive, "Reach", origCache.ReceiveReach * diveScale)
                 end
                 if type(origCache.ReceiveReachUp) == "number" then
-                    cfg.Receive.ReachUp = origCache.ReceiveReachUp * diveScale
+                    safeWrite(cfg.Receive, "ReachUp", origCache.ReceiveReachUp * diveScale)
                 end
             end
         end
@@ -6737,75 +7023,204 @@ end
         if type(cfg.Player) == "table" and origCache.capturedPlayer then
             if (SVB.NoLeanSlowdown or aiForceNoSlow) and not forceRestore then
                 local baseSpd = origCache.WalkSpeed or 26.785714285714285
-                cfg.Player.LeanWalkSpeed = baseSpd
-                cfg.Player.TouchLeanWalkSpeed = baseSpd
-                cfg.Player.TouchLeanWalkSpeedLow = baseSpd
+                safeWrite(cfg.Player, "LeanWalkSpeed", baseSpd)
+                safeWrite(cfg.Player, "TouchLeanWalkSpeed", baseSpd)
+                safeWrite(cfg.Player, "TouchLeanWalkSpeedLow", baseSpd)
             else
-                if origCache.LeanWalkSpeed then cfg.Player.LeanWalkSpeed = origCache.LeanWalkSpeed end
-                if origCache.TouchLeanWalkSpeed then cfg.Player.TouchLeanWalkSpeed = origCache.TouchLeanWalkSpeed end
-                if origCache.TouchLeanWalkSpeedLow then cfg.Player.TouchLeanWalkSpeedLow = origCache.TouchLeanWalkSpeedLow end
+                if origCache.LeanWalkSpeed then safeWrite(cfg.Player, "LeanWalkSpeed", origCache.LeanWalkSpeed) end
+                if origCache.TouchLeanWalkSpeed then safeWrite(cfg.Player, "TouchLeanWalkSpeed", origCache.TouchLeanWalkSpeed) end
+                if origCache.TouchLeanWalkSpeedLow then safeWrite(cfg.Player, "TouchLeanWalkSpeedLow", origCache.TouchLeanWalkSpeedLow) end
             end
 
             if (SVB.NoRecovery or aiForceNoSlow) and not forceRestore then
-                cfg.Player.DiveFallOverTime = 0
-                cfg.Player.DiveSaveRecover = 0
-                cfg.Player.DiveCooldown = 0.05
+                safeWrite(cfg.Player, "DiveFallOverTime", 0)
+                safeWrite(cfg.Player, "DiveSaveRecover", 0)
+                safeWrite(cfg.Player, "DiveCooldown", 0.05)
             else
-                if origCache.DiveFallOverTime then cfg.Player.DiveFallOverTime = origCache.DiveFallOverTime end
-                if origCache.DiveSaveRecover then cfg.Player.DiveSaveRecover = origCache.DiveSaveRecover end
-                if origCache.DiveCooldown then cfg.Player.DiveCooldown = origCache.DiveCooldown end
+                if origCache.DiveFallOverTime then safeWrite(cfg.Player, "DiveFallOverTime", origCache.DiveFallOverTime) end
+                if origCache.DiveSaveRecover then safeWrite(cfg.Player, "DiveSaveRecover", origCache.DiveSaveRecover) end
+                if origCache.DiveCooldown then safeWrite(cfg.Player, "DiveCooldown", origCache.DiveCooldown) end
             end
 
             if type(origCache.DiveAssistRange) == "number" then
                 local diveScale = (SVB.BallHitbox and not forceRestore and actionHitboxEnabled("Dive")) and mult or 1.0
-                cfg.Player.DiveAssistRange = origCache.DiveAssistRange * diveScale
+                safeWrite(cfg.Player, "DiveAssistRange", origCache.DiveAssistRange * diveScale)
             end
         end
     end
 
-    local function findBallPart()
-        if liveBallState.part and liveBallState.part.Parent then
-            return liveBallState.part
-        end
-        local cb = workspace:FindFirstChild("ClientBall")
-        if cb then
-            local b = cb:FindFirstChild("Ball") or cb:FindFirstChildWhichIsA("BasePart")
-            if b then
-                liveBallState.part = b
-                return b
+    local function extractBallBasePart(obj)
+        if not obj or not obj.Parent then return nil end
+        if obj:IsA("BasePart") then
+            return obj
+        elseif obj:IsA("Model") then
+            if obj.PrimaryPart and obj.PrimaryPart:IsA("BasePart") then
+                return obj.PrimaryPart
             end
-        end
-        local wb = workspace:FindFirstChild("Ball")
-        if wb and wb:IsA("BasePart") then
-            liveBallState.part = wb
-            return wb
+            return obj:FindFirstChild("Ball") or obj:FindFirstChild("Hitbox") or obj:FindFirstChildWhichIsA("BasePart", true)
+        elseif obj:IsA("Folder") then
+            local b = obj:FindFirstChild("Ball") or obj:FindFirstChild("ClientBall")
+            if b then
+                if b:IsA("BasePart") then return b end
+                if b:IsA("Model") and b.PrimaryPart then return b.PrimaryPart end
+            end
+            return obj:FindFirstChildWhichIsA("BasePart", true)
         end
         return nil
     end
+
+    local function isLikelyBallPart(bp)
+        if not bp or not bp:IsA("BasePart") or not bp.Parent then return false end
+        if bp.Size.Magnitude < 0.8 or bp.Size.Magnitude > 30 then return false end
+        local vf = workspace:FindFirstChild("CoreXyz_SVB_3DVisuals")
+        if vf and bp:IsDescendantOf(vf) then return false end
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl.Character and bp:IsDescendantOf(pl.Character) then return false end
+        end
+        return true
+    end
+
+    local function registerBallCandidate(obj)
+        local bp = extractBallBasePart(obj)
+        if bp and isLikelyBallPart(bp) then
+            for _, existing in ipairs(SVB_Ctx.ballPool) do
+                if existing == bp then return bp end
+            end
+            table.insert(SVB_Ctx.ballPool, bp)
+            return bp
+        end
+        return nil
+    end
+
+    local function ensureBallDiscoveryListener()
+        if SVB_Ctx.ballListenerAttached then return end
+        SVB_Ctx.ballListenerAttached = true
+        SVB_Engine.trackConn(workspace.DescendantAdded:Connect(function(desc)
+            if SVB.Unloaded then return end
+            local nl = string.lower(desc.Name or "")
+            if string.find(nl, "ball", 1, true) then
+                registerBallCandidate(desc)
+            end
+        end))
+    end
+
+    local function findBallPart(refPos)
+        ensureBallDiscoveryListener()
+        local now = os.clock()
+        if not refPos then
+            local myChar = LocalPlayer and LocalPlayer.Character
+            local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+            refPos = myHRP and myHRP.Position or Vector3.new(COURT.OriginX or 0, COURT.FloorY or 40, COURT.OriginZ or 0)
+        end
+
+        if liveBallState.part and liveBallState.part.Parent and isLikelyBallPart(liveBallState.part) then
+            local d = (liveBallState.part.Position - refPos).Magnitude
+            if liveBallState.part.Transparency < 0.98 and d < 165 then
+                return liveBallState.part
+            end
+        end
+
+        -- Fast direct & container scan
+        for _, name in ipairs({ "ClientBall", "Ball", "Volleyball", "MatchBall", "GameBall" }) do
+            registerBallCandidate(workspace:FindFirstChild(name))
+        end
+        if (now - (SVB_Ctx.ballScanAt or 0)) >= 0.4 then
+            SVB_Ctx.ballScanAt = now
+            for _, cname in ipairs({ "Balls", "Match", "Court", "Courts", "Arena", "Game", "Temp", "Entities" }) do
+                local cont = workspace:FindFirstChild(cname)
+                if cont then
+                    for _, ch in ipairs(cont:GetDescendants()) do
+                        local nl = string.lower(ch.Name or "")
+                        if string.find(nl, "ball", 1, true) then
+                            registerBallCandidate(ch)
+                        end
+                    end
+                end
+            end
+            if #SVB_Ctx.ballPool == 0 then
+                for _, ch in ipairs(workspace:GetDescendants()) do
+                    local nl = string.lower(ch.Name or "")
+                    if string.find(nl, "ball", 1, true) then
+                        registerBallCandidate(ch)
+                    end
+                end
+            end
+        end
+
+        local bestPart, bestScore = nil, -1e9
+        for i = #SVB_Ctx.ballPool, 1, -1 do
+            local bp = SVB_Ctx.ballPool[i]
+            if not isLikelyBallPart(bp) then
+                table.remove(SVB_Ctx.ballPool, i)
+            else
+                local dist = (bp.Position - refPos).Magnitude
+                local score = -dist
+                if bp.Transparency < 0.98 then
+                    score = score + 10000
+                end
+                local nl = string.lower(bp.Name)
+                local pnl = bp.Parent and string.lower(bp.Parent.Name) or ""
+                if nl == "clientball" or pnl == "clientball" then
+                    score = score + 450
+                elseif nl == "ball" or nl == "volleyball" or pnl == "ball" then
+                    score = score + 250
+                end
+                if dist <= 165 then
+                    score = score + 1200
+                end
+                if score > bestScore then
+                    bestScore = score
+                    bestPart = bp
+                end
+            end
+        end
+
+        if bestPart then
+            liveBallState.part = bestPart
+        else
+            liveBallState.part = nil
+        end
+        return bestPart
+    end
     SVB_Engine.findBallPart = findBallPart
 
-    local function readBallKinematics(now)
-        local bp = findBallPart()
+    local function readBallKinematics(now, myHRP)
+        local refPos = myHRP and myHRP.Position or nil
+        local bp = findBallPart(refPos)
         local pos = liveBallState.pos
         local vel = liveBallState.vel or Vector3.zero
+        if not bp and liveBallState.lastSyncTick > 0 and (now - liveBallState.lastSyncTick) > 2.5 then
+            liveBallState.pos = nil
+            liveBallState.vel = Vector3.zero
+            pos = nil
+            vel = Vector3.zero
+        end
         if bp and bp:IsA("BasePart") then
             local rawPos = bp.Position
             pos = rawPos
+            local jumped = liveBallState.prevPos and ((rawPos - liveBallState.prevPos).Magnitude > 26.0)
+            if jumped then
+                liveBallState.prevVel = Vector3.zero
+                liveBallState.estAccel = Vector3.zero
+                liveBallState.prevPos = rawPos
+                liveBallState.prevTick = now
+            end
+
             local av = bp.AssemblyLinearVelocity or Vector3.zero
             local dt = (liveBallState.prevTick > 0) and (now - liveBallState.prevTick) or 0
             if av.Magnitude > 0.25 then
                 vel = av
-            elseif (now - liveBallState.lastSyncTick) > 0.12 and liveBallState.prevPos and dt > 0.002 and dt < 0.2 then
+            elseif not jumped and (now - liveBallState.lastSyncTick) > 0.12 and liveBallState.prevPos and dt > 0.002 and dt < 0.2 then
                 vel = (rawPos - liveBallState.prevPos) / dt
             end
 
             -- Detect physical hit impulses (velocity jump) & estimate curve acceleration
-            if dt > 0.004 and dt < 0.15 and liveBallState.prevVel then
+            if not jumped and dt > 0.004 and dt < 0.15 and liveBallState.prevVel then
                 local dv = vel - liveBallState.prevVel
                 if dv.Magnitude > 18.0 and (now - liveBallState.lastHitTime) > 0.10 then
                     liveBallState.lastHitTime = now
                     liveBallState.lastHitPos = rawPos
-                    local hitSide = (rawPos.X < 0) and -1 or 1
+                    local hitSide = (toCourtLocal(rawPos).X < 0) and -1 or 1
                     if liveBallState.currentBallSide ~= hitSide then
                         liveBallState.touchesOnSide = 1
                     elseif (now - liveBallState.lastSyncTick) > 0.08 then
@@ -6828,10 +7243,12 @@ end
             end
 
             -- Net crossing resets touches for the receiving side
-            if liveBallState.prevPos then
-                local prevSide = (liveBallState.prevPos.X < 0) and -1 or 1
-                local curSide = (rawPos.X < 0) and -1 or 1
-                if prevSide ~= curSide and math.abs(rawPos.X) > 0.5 then
+            if not jumped and liveBallState.prevPos then
+                local prevLocalX = toCourtLocal(liveBallState.prevPos).X
+                local curLocalX = toCourtLocal(rawPos).X
+                local prevSide = (prevLocalX < 0) and -1 or 1
+                local curSide = (curLocalX < 0) and -1 or 1
+                if prevSide ~= curSide and math.abs(curLocalX) > 0.5 then
                     liveBallState.currentBallSide = curSide
                     liveBallState.touchesOnSide = 0
                     liveBallState.lastSetBy = nil
@@ -6849,8 +7266,14 @@ end
     end
 
     local function getMyCourtSide(myHRP)
+        if myHRP then
+            local lp = toCourtLocal(myHRP.Position)
+            if math.abs(lp.X) > 1.5 and math.abs(lp.X) <= (COURT.HalfLength + 16) and math.abs(lp.Z) <= (COURT.HalfWidth + 18) then
+                return (lp.X < 0) and -1 or 1
+            end
+        end
         local char = LocalPlayer and LocalPlayer.Character
-        local side, _ = resolveTeamSideFromInstance(char or LocalPlayer, myHRP and myHRP.Position.X or nil)
+        local side = resolveTeamSideFromInstance(char or LocalPlayer, myHRP and myHRP.Position or nil)
         return side or -1
     end
 
@@ -6860,15 +7283,26 @@ end
             local ch = p.Character
             local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
             if hrp then
-                local pSide = resolveTeamSideFromInstance(ch or p, hrp.Position.X) or ((hrp.Position.X < 0) and -1 or 1)
-                local vel = hrp.AssemblyLinearVelocity or Vector3.zero
-                local entry = { player = p, char = ch, hrp = hrp, pos = hrp.Position, vel = vel }
-                if p == LocalPlayer then
-                    -- skip self
-                elseif pSide == mySide then
-                    table.insert(allies, entry)
-                else
-                    table.insert(enemies, entry)
+                local lp = toCourtLocal(hrp.Position)
+                if math.abs(lp.X) <= (COURT.HalfLength + 18) and math.abs(lp.Z) <= (COURT.HalfWidth + 18) and math.abs(hrp.Position.Y - COURT.FloorY) <= 38 then
+                    local pSide = (math.abs(lp.X) > 1.5 and ((lp.X < 0) and -1 or 1)) or resolveTeamSideFromInstance(ch or p, hrp.Position) or ((lp.X < 0) and -1 or 1)
+                    local vel = hrp.AssemblyLinearVelocity or Vector3.zero
+                    local entry = {
+                        player = p,
+                        char = ch,
+                        hrp = hrp,
+                        pos = hrp.Position,
+                        vel = vel,
+                        localPos = lp,
+                        localVel = toCourtVel(vel),
+                    }
+                    if p ~= LocalPlayer then
+                        if pSide == mySide then
+                            table.insert(allies, entry)
+                        else
+                            table.insert(enemies, entry)
+                        end
+                    end
                 end
             end
         end
@@ -6906,15 +7340,20 @@ end
             local nextP = p + v * dt + 0.5 * totalAccel * dt * dt
             local nextV = v + totalAccel * dt
 
-            if not netCrossPos and ((p.X < 0 and nextP.X >= 0) or (p.X > 0 and nextP.X <= 0)) then
-                local alpha = math.abs(p.X) / math.max(math.abs(nextP.X - p.X), 0.001)
+            local lp = toCourtLocal(p)
+            local lnext = toCourtLocal(nextP)
+            if not netCrossPos and ((lp.X < 0 and lnext.X >= 0) or (lp.X > 0 and lnext.X <= 0)) then
+                local alpha = math.abs(lp.X) / math.max(math.abs(lnext.X - lp.X), 0.001)
                 local crossPt = p:Lerp(nextP, alpha)
+                local lcross = toCourtLocal(crossPt)
                 local crossT = t + dt * alpha
-                if math.abs(crossPt.Z) <= COURT.NetHalfWidth and crossPt.Y <= (COURT.NetTopY + COURT.BallRadius * 0.85) then
+                if math.abs(lcross.Z) <= COURT.NetHalfWidth and crossPt.Y <= (COURT.NetTopY + COURT.BallRadius * 0.85) then
                     willHitNet = true
                     netHitPos = crossPt
-                    nextP = crossPt + Vector3.new((p.X < 0 and -0.4 or 0.4), 0, 0)
-                    nextV = Vector3.new(-nextV.X * 0.42, math.max(nextV.Y * 0.45, -18), nextV.Z * 0.72)
+                    local pushSide = (lp.X < 0) and -0.4 or 0.4
+                    nextP = crossPt + fromCourtDir(pushSide, 0, 0)
+                    local lv = toCourtVel(nextV)
+                    nextV = fromCourtDir(-lv.X * 0.42, math.max(lv.Y * 0.45, -18), lv.Z * 0.72)
                 else
                     netCrossPos = crossPt
                     netCrossTime = crossT
@@ -6927,11 +7366,12 @@ end
         end
 
         local finalLand = landPos or p
-        local inBounds = (math.abs(finalLand.X) <= (COURT.HalfLength + COURT.BallRadius * 0.85))
-            and (math.abs(finalLand.Z) <= (COURT.HalfWidth + COURT.BallRadius * 0.85))
+        local lLand = toCourtLocal(finalLand)
+        local inBounds = (math.abs(lLand.X) <= (COURT.HalfLength + COURT.BallRadius * 0.85))
+            and (math.abs(lLand.Z) <= (COURT.HalfWidth + COURT.BallRadius * 0.85))
         local strictOutMargin = math.max(
-            math.abs(finalLand.X) - (COURT.HalfLength + COURT.BallRadius),
-            math.abs(finalLand.Z) - (COURT.HalfWidth + COURT.BallRadius)
+            math.abs(lLand.X) - (COURT.HalfLength + COURT.BallRadius),
+            math.abs(lLand.Z) - (COURT.HalfWidth + COURT.BallRadius)
         )
 
         return {
@@ -6951,7 +7391,7 @@ end
     -- Ballistic arc solver: guarantees shots from mid/back court clear NetTopY and drop accurately onto targetPos!
     local function solveBallisticAimDir(fromPos, targetPos, shotSpeed, preferLob)
         if not fromPos or not targetPos then
-            return Vector3.new(1, 0, 0)
+            return fromCourtDir(1, 0, 0)
         end
         local delta = targetPos - fromPos
         local horiz = Vector3.new(delta.X, 0, delta.Z)
@@ -6968,11 +7408,13 @@ end
 
         local vy = (delta.Y + 0.5 * g * tFlight * tFlight) / tFlight
 
+        local fromLoc = toCourtLocal(fromPos)
+        local targetLoc = toCourtLocal(targetPos)
         -- Steep downward kill allowed ONLY when very close to net & above net top
-        local isNetKill = (math.abs(fromPos.X) < 12.5) and (fromPos.Y >= (COURT.NetTopY + 1.4)) and (fromPos.X * targetPos.X < 0) and not preferLob
-        if not isNetKill and (fromPos.X * targetPos.X < 0) then
-            -- Ensure arc clears net at X = 0
-            local fracToNet = math.abs(fromPos.X) / math.max(math.abs(delta.X), 0.01)
+        local isNetKill = (math.abs(fromLoc.X) < 12.5) and (fromPos.Y >= (COURT.NetTopY + 1.4)) and (fromLoc.X * targetLoc.X < 0) and not preferLob
+        if not isNetKill and (fromLoc.X * targetLoc.X < 0) then
+            -- Ensure arc clears net at court-local X = 0
+            local fracToNet = math.abs(fromLoc.X) / math.max(math.abs(targetLoc.X - fromLoc.X), 0.01)
             local tNet = tFlight * math.clamp(fracToNet, 0.02, 0.98)
             local yAtNet = fromPos.Y + vy * tNet - 0.5 * g * tNet * tNet
             local minNetClearY = COURT.NetTopY + COURT.BallRadius + 1.35
@@ -6982,15 +7424,15 @@ end
         end
 
         local dirVec = Vector3.new(delta.X / tFlight, vy, delta.Z / tFlight)
-        return (dirVec.Magnitude > 0.05) and dirVec.Unit or Vector3.new((targetPos.X >= 0 and 1 or -1), 0.1, 0)
+        return (dirVec.Magnitude > 0.05) and dirVec.Unit or fromCourtDir((targetLoc.X >= 0 and 1 or -1), 0.1, 0)
     end
 
     local function pickSafestOpenCorner(oppSide, enemies, nearNet, predictVel)
         local xDist = nearNet and 14.0 or 48.5
         local zBand = nearNet and 27.2 or 26.8
         local candidates = {
-            Vector3.new(oppSide * xDist, COURT.FloorY, -zBand),
-            Vector3.new(oppSide * xDist, COURT.FloorY, zBand),
+            fromCourtLocal(oppSide * xDist, COURT.FloorY, -zBand),
+            fromCourtLocal(oppSide * xDist, COURT.FloorY, zBand),
         }
         if not enemies or #enemies == 0 then
             return candidates[math.random(1, 2)]
@@ -7018,25 +7460,28 @@ end
         if giftObj then
             giftPos = giftObj:IsA("BasePart") and giftObj.Position or (giftObj:IsA("Model") and giftObj:GetPivot().Position)
         end
+        local giftOnOppSide = giftPos and ((toCourtLocal(giftPos).X * oppSide) > 2)
 
         if sMode == "Hotspot / Gift" then
-            if giftPos and (giftPos.X * oppSide) > 2 then
+            if giftOnOppSide then
                 return Vector3.new(giftPos.X, COURT.FloorY, giftPos.Z)
             end
-            return Vector3.new(oppSide * COURT.BonusSpotX, COURT.FloorY, 0)
+            return fromCourtLocal(oppSide * COURT.BonusSpotX, COURT.FloorY, 0)
         elseif sMode == "Tip / Dump" then
             return pickSafestOpenCorner(oppSide, enemies, true, predictive)
         elseif sMode == "Cross-Court" and myHRP then
-            local crossZ = (myHRP.Position.Z >= 0) and -27.0 or 27.0
-            return Vector3.new(oppSide * 38.0, COURT.FloorY, crossZ)
+            local locZ = toCourtLocal(myHRP.Position).Z
+            local crossZ = (locZ >= 0) and -27.0 or 27.0
+            return fromCourtLocal(oppSide * 38.0, COURT.FloorY, crossZ)
         elseif sMode == "Line Shot" and myHRP then
-            local lineZ = (myHRP.Position.Z >= 0) and 27.2 or -27.2
-            return Vector3.new(oppSide * 46.5, COURT.FloorY, lineZ)
+            local locZ = toCourtLocal(myHRP.Position).Z
+            local lineZ = (locZ >= 0) and 27.2 or -27.2
+            return fromCourtLocal(oppSide * 46.5, COURT.FloorY, lineZ)
         elseif sMode == "Power Spike" then
             return pickSafestOpenCorner(oppSide, enemies, false, predictive)
         end
 
-        if (mode == "Smart" or mode == "Power Spike") and giftPos and (giftPos.X * oppSide) > 2 then
+        if (mode == "Smart" or mode == "Power Spike") and giftOnOppSide then
             return Vector3.new(giftPos.X, COURT.FloorY, giftPos.Z)
         end
         if mode == "Top Corners" then
@@ -7044,33 +7489,35 @@ end
         elseif mode == "Bottom Corners" then
             return pickSafestOpenCorner(oppSide, enemies, true, predictive)
         elseif mode == "Center" then
-            return Vector3.new(oppSide * 26.5, COURT.FloorY, 0)
+            return fromCourtLocal(oppSide * 26.5, COURT.FloorY, 0)
         else
             -- Unstoppable 9-point court grid evaluation with velocity prediction + blocker lane avoidance
             local candList = {
-                Vector3.new(oppSide * 49.0, COURT.FloorY, -27.2),
-                Vector3.new(oppSide * 49.0, COURT.FloorY, 27.2),
-                Vector3.new(oppSide * 13.5, COURT.FloorY, -27.5),
-                Vector3.new(oppSide * 13.5, COURT.FloorY, 27.5),
-                Vector3.new(oppSide * 11.5, COURT.FloorY, 0),
-                Vector3.new(oppSide * COURT.BonusSpotX, COURT.FloorY, 0),
-                Vector3.new(oppSide * 31.0, COURT.FloorY, -15.0),
-                Vector3.new(oppSide * 31.0, COURT.FloorY, 15.0),
-                Vector3.new(oppSide * 46.0, COURT.FloorY, 0),
+                fromCourtLocal(oppSide * 49.0, COURT.FloorY, -27.2),
+                fromCourtLocal(oppSide * 49.0, COURT.FloorY, 27.2),
+                fromCourtLocal(oppSide * 13.5, COURT.FloorY, -27.5),
+                fromCourtLocal(oppSide * 13.5, COURT.FloorY, 27.5),
+                fromCourtLocal(oppSide * 11.5, COURT.FloorY, 0),
+                fromCourtLocal(oppSide * COURT.BonusSpotX, COURT.FloorY, 0),
+                fromCourtLocal(oppSide * 31.0, COURT.FloorY, -15.0),
+                fromCourtLocal(oppSide * 31.0, COURT.FloorY, 15.0),
+                fromCourtLocal(oppSide * 46.0, COURT.FloorY, 0),
             }
             local bestPt, bestScore = candList[1], -999
             for _, c in ipairs(candList) do
+                local cLoc = toCourtLocal(c)
                 local minEnemyDist = 999
                 local blockerPenalty = 0
                 for _, e in ipairs(enemies) do
                     local ePred = (predictive and e.vel) and (e.pos + e.vel * 0.50) or e.pos
+                    local eLoc = e.localPos or toCourtLocal(e.pos)
                     local d = (Vector2.new(ePred.X, ePred.Z) - Vector2.new(c.X, c.Z)).Magnitude
                     if d < minEnemyDist then minEnemyDist = d end
-                    if math.abs(e.pos.X) < 13.5 and e.pos.Y > (COURT.FloorY + 3.8) and math.abs(e.pos.Z - c.Z) < 9.5 then
+                    if math.abs(eLoc.X) < 13.5 and e.pos.Y > (COURT.FloorY + 3.8) and math.abs(eLoc.Z - cLoc.Z) < 9.5 then
                         blockerPenalty = blockerPenalty + 20
                     end
                 end
-                local bonusBoost = (math.abs(c.X - oppSide * COURT.BonusSpotX) < 2) and 3.5 or 0
+                local bonusBoost = (math.abs(cLoc.X - oppSide * COURT.BonusSpotX) < 2) and 3.5 or 0
                 local score = minEnemyDist + bonusBoost - blockerPenalty
                 if score > bestScore then
                     bestScore = score
@@ -7089,19 +7536,20 @@ end
         elseif curlMode == "Random" then
             return (math.random(1, 2) == 1) and -1 or 1
         else
-            local refZ = targetPos and targetPos.Z or (ballPos and ballPos.Z or 0)
-            local nearestBlocker, minDist = nil, 999
+            local refZ = targetPos and toCourtLocal(targetPos).Z or (ballPos and toCourtLocal(ballPos).Z or 0)
+            local nearestBlockerZ, minDist = nil, 999
             for _, e in ipairs(enemies) do
-                if math.abs(e.pos.X) < 24 then
-                    local d = math.abs(e.pos.Z - refZ)
+                local eLoc = e.localPos or toCourtLocal(e.pos)
+                if math.abs(eLoc.X) < 24 then
+                    local d = math.abs(eLoc.Z - refZ)
                     if d < minDist then
                         minDist = d
-                        nearestBlocker = e
+                        nearestBlockerZ = eLoc.Z
                     end
                 end
             end
-            if nearestBlocker then
-                return (nearestBlocker.pos.Z >= refZ) and -1 or 1
+            if nearestBlockerZ ~= nil then
+                return (nearestBlockerZ >= refZ) and -1 or 1
             end
             return (refZ > 0) and -1 or 1
         end
@@ -7113,12 +7561,13 @@ end
         elseif aimMode == "Short Drop" then
             return pickSafestOpenCorner(oppSide, enemies, true, predictive)
         elseif aimMode == "Center" then
-            return Vector3.new(oppSide * 27.0, COURT.FloorY, 0)
+            return fromCourtLocal(oppSide * 27.0, COURT.FloorY, 0)
         elseif aimMode == "At Weakest Player" and #enemies > 0 then
             local targetEnemy = enemies[1]
             local maxScore = -1
             for _, e in ipairs(enemies) do
-                local awayFromCenter = math.abs(e.pos.Z) + math.abs(math.abs(e.pos.X) - 26)
+                local eLoc = e.localPos or toCourtLocal(e.pos)
+                local awayFromCenter = math.abs(eLoc.Z) + math.abs(math.abs(eLoc.X) - 26)
                 if awayFromCenter > maxScore then
                     maxScore = awayFromCenter
                     targetEnemy = e
@@ -7141,10 +7590,11 @@ end
         if serveType ~= "Smart" then
             return map[serveType] or 0
         end
-        if targetPos and math.abs(targetPos.X) < 22 then
+        local tLoc = targetPos and toCourtLocal(targetPos) or nil
+        if tLoc and math.abs(tLoc.X) < 22 then
             return "ServeSky"
         end
-        if targetPos and math.abs(targetPos.Z) > 22 then
+        if tLoc and math.abs(tLoc.Z) > 22 then
             return "ServeFloater"
         end
         return "ServeMeteor"
@@ -7156,7 +7606,7 @@ end
         local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
         local mySide = getMyCourtSide(myHRP)
         local oppSide = -mySide
-        local _, enemies = getTeamPlayers(mySide)
+        local allies, enemies = getTeamPlayers(mySide)
         local bp = ballPos or liveBallState.pos or (myHRP and (myHRP.Position + Vector3.new(0, 4, 0)))
         if not bp then return nil end
 
@@ -7164,9 +7614,9 @@ end
         if actionKind == "serve" then
             targetPos = computeServeTarget(SVB.ServeAim, oppSide, enemies, true)
         elseif actionKind == "set" or actionKind == "bump" then
-            local allies = getTeamPlayers(mySide)
             if #allies > 0 then
-                targetPos = Vector3.new(mySide * 10.5, COURT.FloorY + 14.5, allies[1].pos.Z)
+                local aLoc = allies[1].localPos or toCourtLocal(allies[1].pos)
+                targetPos = fromCourtLocal(mySide * 10.5, COURT.FloorY + 14.5, aLoc.Z)
             else
                 targetPos = computeAimTarget(SVB.AimMode, oppSide, enemies, mySide, myHRP, SVB.ShotMode, true)
             end
@@ -7185,13 +7635,37 @@ end
         return dir, curl, pt
     end
 
+    function SVB_Engine.signPayloadIfNeeded(actionKind, payload)
+        local sigMod = cachedModules.Signature
+        if not sigMod then return nil end
+        local sigFn = nil
+        if type(sigMod) == "function" then
+            sigFn = sigMod
+        elseif type(sigMod) == "table" then
+            for _, k in ipairs({ "sign", "Sign", "make", "Make", "get", "Get", "compute", "Compute", "hash", "Hash", "generate", "Generate" }) do
+                if type(sigMod[k]) == "function" then
+                    sigFn = sigMod[k]
+                    break
+                end
+            end
+        end
+        if not sigFn then return nil end
+        local ok1, res1 = pcall(sigFn, actionKind, payload)
+        if ok1 and res1 ~= nil then return res1 end
+        local ok2, res2 = pcall(sigFn, payload)
+        if ok2 and res2 ~= nil then return res2 end
+        return nil
+    end
+
     local function fireActRemote(actionKind, ballPos, aimDir, curlSide, opts)
         opts = opts or {}
+        local schema = SVB_Ctx.observedActSchema[actionKind] or SVB_Ctx.observedActSchema._any
+        local timeNow = (schema and schema.useClockTime) and os.clock() or workspace:GetServerTimeNow()
         local payload = {
             b = ballPos,
             d = aimDir,
             o = opts.origin or ballPos,
-            at = workspace:GetServerTimeNow(),
+            at = timeNow,
             cs = curlSide or 0,
             pt = opts.pt or (SVB.PerfectSpike and (math.random(1, 100) <= (tonumber(SVB.PerfectChance) or 100)) and 15 or 75),
             early = opts.early,
@@ -7200,24 +7674,36 @@ end
             late = opts.late,
             move = opts.move,
         }
-        if cachedModules.Signature then
-            pcall(function()
-                local sigFn = cachedModules.Signature.sign or cachedModules.Signature.make or cachedModules.Signature.get
-                if type(sigFn) == "function" then
-                    payload.sig = sigFn(actionKind, payload)
-                end
-            end)
+        if schema and schema.sigKey then
+            local sigVal = SVB_Engine.signPayloadIfNeeded(actionKind, payload)
+            if sigVal ~= nil then
+                payload[schema.sigKey] = sigVal
+            end
+        elseif not schema and cachedModules.Signature then
+            local sigVal = SVB_Engine.signPayloadIfNeeded(actionKind, payload)
+            if sigVal ~= nil then
+                payload.sig = sigVal
+            end
         end
 
-        local useFastFirst = (actionKind == "slap" or actionKind == "set" or actionKind == "bump" or actionKind == "body")
-        local targetRemote = useFastFirst and (cachedRemotes.ActFast or cachedRemotes.Act) or (cachedRemotes.Act or cachedRemotes.ActFast)
-        if targetRemote then
-            SVB_Ctx.isInternalActFire = true
-            pcall(function()
-                targetRemote:FireServer(actionKind, payload)
-            end)
-            SVB_Ctx.isInternalActFire = false
+        SVB_Ctx.isInternalActFire = true
+        if schema and schema.primaryName then
+            local rem = cachedRemotes[schema.primaryName] or cachedRemotes.ActFast or cachedRemotes.Act
+            if rem then
+                pcall(function() rem:FireServer(actionKind, payload) end)
+            end
+            if schema.secondaryName and cachedRemotes[schema.secondaryName] and cachedRemotes[schema.secondaryName] ~= rem then
+                pcall(function() cachedRemotes[schema.secondaryName]:FireServer(actionKind, payload) end)
+            end
+        else
+            if cachedRemotes.ActFast then
+                pcall(function() cachedRemotes.ActFast:FireServer(actionKind, payload) end)
+            end
+            if cachedRemotes.Act and cachedRemotes.Act ~= cachedRemotes.ActFast then
+                pcall(function() cachedRemotes.Act:FireServer(actionKind, payload) end)
+            end
         end
+        SVB_Ctx.isInternalActFire = false
 
         -- Local rally & hit-FX update
         if actionKind == "slap" or actionKind == "set" or actionKind == "bump" or actionKind == "body" or actionKind == "serve" then
@@ -7307,7 +7793,52 @@ end
             or UserInputService:IsKeyDown(Enum.KeyCode.Right)
     end
 
-    -- Smooth Heartbeat steering for Auto Play AI (avoids jitter & net collisions)
+    local wasAiSteering = false
+    -- Runs inside RenderPriority 201 (after Roblox ControlModule clears MoveDirection at Priority 100) AND Stepped!
+    function State.stepSVBMovement()
+        if SVB.Unloaded or State.Unloaded or not State.isAuthorized then return end
+        local myChar = LocalPlayer and LocalPlayer.Character
+        local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+        local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        if not (myChar and myHum and myHRP) then
+            wasAiSteering = false
+            return
+        end
+
+        if not SVB.AutoPlay or not SVB_Ctx.desiredMoveTarget then
+            if wasAiSteering then
+                wasAiSteering = false
+                pcall(function() myHum:Move(Vector3.zero, false) end)
+            end
+            return
+        end
+        if SVB.AIYieldOnManual and isManualMovementKeyHeld() then
+            SVB_Ctx.manualYieldUntil = os.clock() + 0.35
+            wasAiSteering = false
+            return
+        end
+        if os.clock() < (SVB_Ctx.manualYieldUntil or 0) then
+            wasAiSteering = false
+            return
+        end
+
+        local flatDelta = Vector3.new(SVB_Ctx.desiredMoveTarget.X - myHRP.Position.X, 0, SVB_Ctx.desiredMoveTarget.Z - myHRP.Position.Z)
+        if flatDelta.Magnitude > 0.85 then
+            wasAiSteering = true
+            local moveDir = flatDelta.Unit
+            myHum:Move(moveDir, false)
+            if myHum.MoveDirection.Magnitude < 0.05 then
+                pcall(function() myHum:MoveTo(SVB_Ctx.desiredMoveTarget) end)
+            end
+        else
+            if wasAiSteering then
+                wasAiSteering = false
+                myHum:Move(Vector3.zero, false)
+            end
+        end
+    end
+
+    -- Smooth Heartbeat walkspeed assist & steering backup for Auto Play AI
     SVB_Engine.trackConn(RunService.Heartbeat:Connect(function()
         if SVB.Unloaded or State.Unloaded or not State.isAuthorized then return end
         local myChar = LocalPlayer and LocalPlayer.Character
@@ -7330,21 +7861,7 @@ end
             myHum.WalkSpeed = origCache.WalkSpeed or SVB_Ctx.origPlayerCaps.WalkSpeed or 26.785714285714285
         end
 
-        if not aiActive or not SVB_Ctx.desiredMoveTarget then return end
-        if SVB.AIYieldOnManual and isManualMovementKeyHeld() then
-            SVB_Ctx.manualYieldUntil = os.clock() + 0.35
-            return
-        end
-        if os.clock() < (SVB_Ctx.manualYieldUntil or 0) then
-            return
-        end
-
-        local flatDelta = Vector3.new(SVB_Ctx.desiredMoveTarget.X - myHRP.Position.X, 0, SVB_Ctx.desiredMoveTarget.Z - myHRP.Position.Z)
-        if flatDelta.Magnitude > 1.0 then
-            myHum:Move(flatDelta.Unit, false)
-        else
-            myHum:Move(Vector3.zero, false)
-        end
+        State.stepSVBMovement()
     end))
 
     function State.stepSVBFrame(safeDt)
@@ -7366,7 +7883,10 @@ end
         end
 
         local now = os.clock()
-        local ballPos, ballVel = readBallKinematics(now)
+        local ballPos, ballVel = readBallKinematics(now, myHRP)
+        if myHRP then
+            calibrateCourtRuntime(now, myHRP, myHum, ballPos)
+        end
         local mySide = getMyCourtSide(myHRP)
         local oppSide = -mySide
         local allies, enemies = getTeamPlayers(mySide)
@@ -7374,18 +7894,20 @@ end
         SVB_Ctx.lastPred = pred
 
         local mult = SVB.BallHitbox and math.clamp(tonumber(SVB.HitboxSize) or 1.6, 1.0, 4.0) or 1.0
-        local slapReach = 8.5 * (actionHitboxEnabled("Slap") and mult or 1.0)
-        local setReach = 8.8 * (actionHitboxEnabled("Set") and mult or 1.0)
-        local bumpReach = 9.0 * (actionHitboxEnabled("Bump") and mult or 1.0)
-        local diveReach = 13.5 * (actionHitboxEnabled("Dive") and mult or 1.0)
-        local blockReach = 10.5 * (actionHitboxEnabled("Block") and mult or 1.0)
-        local serveReach = 9.5 * (actionHitboxEnabled("Serve") and mult or 1.0)
+        local slapReach = 9.2 * (actionHitboxEnabled("Slap") and mult or 1.0)
+        local setReach = 9.2 * (actionHitboxEnabled("Set") and mult or 1.0)
+        local bumpReach = 9.5 * (actionHitboxEnabled("Bump") and mult or 1.0)
+        local diveReach = 14.0 * (actionHitboxEnabled("Dive") and mult or 1.0)
+        local blockReach = 11.0 * (actionHitboxEnabled("Block") and mult or 1.0)
+        local serveReach = 10.0 * (actionHitboxEnabled("Serve") and mult or 1.0)
 
         SVB_Ctx.desiredMoveTarget = nil
 
         if myChar and myHRP and myHum and ballPos then
+            local localBall = toCourtLocal(ballPos)
+            local localHRP = toCourtLocal(myHRP.Position)
             local distToBall = (ballPos - myHRP.Position).Magnitude
-            local airborne = (myHRP.Position.Y > (COURT.FloorY + 3.6))
+            local airborne = (myHRP.Position.Y > (COURT.FloorY + 3.4))
 
             local wantSilentAim = SVB.SilentAim or aiActive
             local wantAutoServe = SVB.AutoServe or aiActive
@@ -7397,19 +7919,22 @@ end
             local wantPerfectCombo = SVB.TeamComboPerfecter or aiAggressive
 
             -- Out-of-bounds discipline: let opponent's guaranteed out-balls drop untouched!
+            local landLoc = pred and pred.landPos and toCourtLocal(pred.landPos) or nil
             local letDropOut = (SVB.AILetOutBallsDrop ~= false)
                 and pred
+                and landLoc
                 and (not pred.inBounds)
                 and (pred.outMargin >= 2.2)
                 and (not pred.willHitNet)
-                and ((pred.landPos.X * mySide) > 0)
+                and ((landLoc.X * mySide) > 0)
                 and (liveBallState.currentBallSide ~= mySide or (liveBallState.touchesOnSide or 0) == 0)
 
             -- Find best front-court ally (checked across ALL allies for 2v2/3v3)
             local bestFrontAlly = nil
             local bestFrontAllyX = 999
             for _, a in ipairs(allies) do
-                local ax = math.abs(a.pos.X)
+                local aLoc = a.localPos or toCourtLocal(a.pos)
+                local ax = math.abs(aLoc.X)
                 if ax < 23 and ax < bestFrontAllyX then
                     bestFrontAllyX = ax
                     bestFrontAlly = a
@@ -7426,40 +7951,42 @@ end
             local activeBlockerNearBall = false
             if aiAggressive or SVB.AIPredictiveAim then
                 for _, e in ipairs(enemies) do
-                    if math.abs(e.pos.X) < 13.5 and e.pos.Y > (COURT.FloorY + 4.0) and math.abs(e.pos.Z - ballPos.Z) < 8.5 then
+                    local eLoc = e.localPos or toCourtLocal(e.pos)
+                    if math.abs(eLoc.X) < 13.5 and e.pos.Y > (COURT.FloorY + 4.0) and math.abs(eLoc.Z - localBall.Z) < 8.5 then
                         activeBlockerNearBall = true
                         break
                     end
                 end
             end
-            if aiAggressive and activeBlockerNearBall and math.abs(myHRP.Position.X) < 16 then
+            if aiAggressive and activeBlockerNearBall and math.abs(localHRP.X) < 16 then
                 silentTargetPos = pickSafestOpenCorner(oppSide, enemies, true, true)
             elseif aiActive and aiStyle == "Defensive" then
-                silentTargetPos = Vector3.new(oppSide * 30.0, COURT.FloorY, math.clamp(-myHRP.Position.Z * 0.35, -18, 18))
+                silentTargetPos = fromCourtLocal(oppSide * 30.0, COURT.FloorY, math.clamp(-localHRP.Z * 0.35, -18, 18))
             end
 
             local curlSide = computeCurlSign(SVB.SpikeCurl, enemies, ballPos, silentTargetPos)
             local preferLobShot = (effectiveShotMode == "Tip / Dump") or (aiAggressive and activeBlockerNearBall)
             local aimDir = solveBallisticAimDir(ballPos, silentTargetPos, preferLobShot and COURT.MaxUp or COURT.MaxDown, preferLobShot)
 
-            if wantSilentAim and distToBall <= (slapReach + 3.0) and (ballPos.X * mySide) >= -3.5 and not letDropOut then
+            if wantSilentAim and distToBall <= (slapReach + 3.0) and (localBall.X * mySide) >= -3.5 and not letDropOut then
                 if not (aiActive and not wantAutoSpike) then
                     rotateCharToward(myHRP, myHum, silentTargetPos)
                 end
             end
 
-            -- 2. Auto Serve (strict serving turn check)
+            -- 2. Auto Serve (strict serving turn check; avoids apex false triggers during rallies)
             local isExplicitServe = (myChar:GetAttribute("Serving") == true) or (LocalPlayer:GetAttribute("Serving") == true)
             local allyAtServeLine = false
             for _, a in ipairs(allies) do
-                if (a.pos - ballPos).Magnitude < distToBall - 1.5 and math.abs(a.pos.X) >= (COURT.ServingLineX - 8) then
+                local aLoc = a.localPos or toCourtLocal(a.pos)
+                if (a.pos - ballPos).Magnitude < distToBall - 1.5 and math.abs(aLoc.X) >= (COURT.ServingLineX - 8) then
                     allyAtServeLine = true
                     break
                 end
             end
             local isServingState = isExplicitServe
-                or (not allyAtServeLine and liveBallState.phase == "Serve" and ballVel.Magnitude < 1.0 and distToBall <= serveReach and (myHRP.Position.X * mySide) >= (COURT.ServingLineX - 6))
-                or (not allyAtServeLine and ballVel.Magnitude < 0.7 and distToBall < 8.0 and (myHRP.Position.X * mySide) >= (COURT.ServingLineX - 5))
+                or (not allyAtServeLine and liveBallState.phase == "Serve" and ballVel.Magnitude < 1.2 and distToBall <= serveReach and (localHRP.X * mySide) >= (COURT.ServingLineX - 6))
+                or (not allyAtServeLine and ballPos.Y <= (COURT.FloorY + 6.8) and ballVel.Magnitude < 0.8 and distToBall < 8.5 and (localHRP.X * mySide) >= (COURT.ServingLineX - 5))
 
             if wantAutoServe and isServingState and (now - actionCooldowns.serve) > 0.95 then
                 actionCooldowns.serve = now
@@ -7469,19 +7996,24 @@ end
                 local srvArc = resolveServeArcValue(effServeType, srvTarget)
                 local srvDir = solveBallisticAimDir(ballPos, srvTarget, COURT.MaxServe, srvArc == "ServeSky")
                 rotateCharToward(myHRP, myHum, srvTarget)
+                SVB_Ctx.isInternalActFire = true
                 if cachedRemotes.Act then
                     pcall(function() cachedRemotes.Act:FireServer("arc", srvArc) end)
                     pcall(function() cachedRemotes.Act:FireServer("serve", { d = srvDir, b = ballPos, at = workspace:GetServerTimeNow() }) end)
                 end
+                if cachedRemotes.ActFast and cachedRemotes.ActFast ~= cachedRemotes.Act then
+                    pcall(function() cachedRemotes.ActFast:FireServer("serve", { d = srvDir, b = ballPos, at = workspace:GetServerTimeNow() }) end)
+                end
+                SVB_Ctx.isInternalActFire = false
                 if (SVB.ServeJump or aiAggressive) and not airborne and (effServeType == "Rocket" or effServeType == "Topspin" or effServeType == "Smart") then
                     myHum.Jump = true
                 end
                 task.delay(0.18, function()
                     if not SVB.Unloaded and (SVB.AutoServe or SVB.AutoPlay) then
-                        local bNow = findBallPart()
-                        local pNow = bNow and bNow.Position or ballPos
                         local cNow = LocalPlayer and LocalPlayer.Character
                         local hNow = cNow and cNow:FindFirstChild("HumanoidRootPart")
+                        local bNow = findBallPart(hNow and hNow.Position)
+                        local pNow = bNow and bNow.Position or ballPos
                         if hNow then
                             local dNow = solveBallisticAimDir(pNow, srvTarget, COURT.MaxServe, srvArc == "ServeSky")
                             fireActRemote("slap", pNow, dNow, curlSide, { origin = hNow.Position, pt = 10, move = srvArc })
@@ -7505,20 +8037,26 @@ end
             -- 4. Auto Spike / 3rd-Touch Mandatory Clear
             local touchesUsed = liveBallState.touchesOnSide or 0
             local mustClearNow = (liveBallState.currentBallSide == mySide) and (touchesUsed >= 2)
-            local onMySideOrNet = (ballPos.X * mySide) >= -(COURT.BallRadius + 2.2)
+            local onMySideOrNet = (localBall.X * mySide) >= -(COURT.BallRadius + 2.6)
 
             if wantAutoSpike and onMySideOrNet and not isServingState and not letDropOut and (now - actionCooldowns.slap) > 0.30 then
                 local canTriggerSpike = (SVB.SpikeMode ~= "Jump-Only") or airborne or mustClearNow
-                local targetHeight = tonumber(SVB.BallHeight) or 49.5
-                local heightReady = (ballPos.Y >= targetHeight - 1.5)
-                    or (ballVel.Y < 0 and ballPos.Y >= (COURT.NetTopY - 0.8))
-                    or (mustClearNow and ballPos.Y >= (COURT.FloorY + 4.2))
+                local heightAboveFloor = math.clamp((tonumber(SVB.BallHeight) or 49.5) - 40.0, 2.0, 24.0)
+                local targetHeight = COURT.FloorY + heightAboveFloor
+                local heightReady = (ballPos.Y >= (targetHeight - 1.5))
+                    or (airborne and ballPos.Y >= (COURT.FloorY + 5.0))
+                    or (ballVel.Y < 0 and ballPos.Y >= (COURT.NetTopY - 1.5))
+                    or (mustClearNow and ballPos.Y >= (COURT.FloorY + 3.6))
                 local skipDefensiveSpike = (aiActive and not SVB.AutoSpike and aiStyle == "Defensive" and not mustClearNow)
 
                 if not skipDefensiveSpike and canTriggerSpike and heightReady and distToBall <= slapReach then
                     if passesReactionGate("spike", now, aiAggressive) then
                         actionCooldowns.slap = now
-                        local finalDir = wantSilentAim and aimDir or solveBallisticAimDir(ballPos, ballPos + myHRP.CFrame.LookVector * 30, COURT.MaxStraight, false)
+                        local manualFwd = myHRP.CFrame.LookVector
+                        if toCourtVel(manualFwd).X * oppSide < 0 then
+                            manualFwd = fromCourtDir(oppSide * 0.85, 0.25, toCourtVel(manualFwd).Z)
+                        end
+                        local finalDir = wantSilentAim and aimDir or solveBallisticAimDir(ballPos, ballPos + manualFwd * 32, COURT.MaxStraight, false)
                         if wantSilentAim then
                             rotateCharToward(myHRP, myHum, silentTargetPos)
                         end
@@ -7526,28 +8064,30 @@ end
                         local timingPt = (perfectRoll or teamComboWindow) and 10 or 70
                         fireActRemote("slap", ballPos, finalDir, curlSide, { origin = myHRP.Position, pt = timingPt, early = teamComboWindow or aiAggressive })
                     end
-                elseif not skipDefensiveSpike and SVB.SpikeMode == "Default" and not airborne and distToBall <= (slapReach + 3.8) and ballPos.Y > (COURT.FloorY + 8.5) and math.abs(ballPos.X) < 28 and (now - actionCooldowns.jump) > 0.42 then
+                elseif not skipDefensiveSpike and SVB.SpikeMode == "Default" and not airborne and distToBall <= (slapReach + 4.5) and ballPos.Y > (COURT.FloorY + 6.0) and math.abs(localBall.X) < 36 and (now - actionCooldowns.jump) > 0.38 then
                     actionCooldowns.jump = now
                     myHum.Jump = true
                 end
             end
 
-            -- 5. Auto Block (side-checked & lane-aligned)
-            if wantAutoBlock and (myHRP.Position.X * mySide) > 0 and (now - actionCooldowns.slap) > 0.32 then
+            -- 5. Auto Block (side-checked & court-local lane-aligned)
+            if wantAutoBlock and (localHRP.X * mySide) > 0 and (now - actionCooldowns.slap) > 0.32 then
                 local dangerousAttacker = nil
                 for _, e in ipairs(enemies) do
-                    if (e.pos.X * oppSide) > 0 and math.abs(e.pos.X) < 16 and (e.pos.Y > (COURT.FloorY + 3.8) or (ballPos - e.pos).Magnitude < 12) then
+                    local eLoc = e.localPos or toCourtLocal(e.pos)
+                    if (eLoc.X * oppSide) > 0 and math.abs(eLoc.X) < 16 and (e.pos.Y > (COURT.FloorY + 3.8) or (ballPos - e.pos).Magnitude < 12) then
                         dangerousAttacker = e
                         break
                     end
                 end
-                if dangerousAttacker and math.abs(myHRP.Position.X) < 16 then
-                    local blockZ = math.clamp(ballPos.Z * 0.65 + dangerousAttacker.pos.Z * 0.35, -COURT.NetHalfWidth + 1.5, COURT.NetHalfWidth - 1.5)
-                    if math.abs(myHRP.Position.Z - blockZ) <= 8.5 and not airborne and (now - actionCooldowns.jump) > 0.46 then
+                if dangerousAttacker and math.abs(localHRP.X) < 16 then
+                    local atkLoc = dangerousAttacker.localPos or toCourtLocal(dangerousAttacker.pos)
+                    local blockZ = math.clamp(localBall.Z * 0.65 + atkLoc.Z * 0.35, -COURT.NetHalfWidth + 1.5, COURT.NetHalfWidth - 1.5)
+                    if math.abs(localHRP.Z - blockZ) <= 8.5 and not airborne and (now - actionCooldowns.jump) > 0.46 then
                         actionCooldowns.jump = now
                         myHum.Jump = true
                     end
-                    if airborne and distToBall <= blockReach and math.abs(ballPos.X) < 10.5 then
+                    if airborne and distToBall <= blockReach and math.abs(localBall.X) < 11.0 then
                         actionCooldowns.slap = now
                         local blkTarget = pickSafestOpenCorner(oppSide, enemies, false, true)
                         local blkDir = solveBallisticAimDir(ballPos, blkTarget, COURT.MaxDown, false)
@@ -7556,21 +8096,22 @@ end
                 end
             end
 
-            -- 6. Auto Set / Auto Receive / Auto Dive (with Out-of-Bounds discipline & fixed Dive check)
-            local ballComingDownOnMySide = (ballPos.X * mySide) > 0.8 and ballVel.Y < 9.5
+            -- 6. Auto Set / Auto Receive / Auto Dive (court-local aware)
+            local ballComingDownOnMySide = (localBall.X * mySide) > 0.5 and ballVel.Y < 10.5
             if ballComingDownOnMySide and not isServingState and not letDropOut then
-                local bonusSpot = Vector3.new(mySide * COURT.BonusSpotX, COURT.FloorY + 14.5, 0)
-                local setGoal = bestFrontAlly and Vector3.new(mySide * 9.5, COURT.FloorY + 14.5, bestFrontAlly.pos.Z)
-                    or (aiAggressive and Vector3.new(mySide * 10.0, COURT.FloorY + 14.8, math.clamp(myHRP.Position.Z * 0.6, -20, 20)) or bonusSpot)
+                local bonusSpot = fromCourtLocal(mySide * COURT.BonusSpotX, COURT.FloorY + 14.5, 0)
+                local bestAllyZ = bestFrontAlly and (bestFrontAlly.localPos or toCourtLocal(bestFrontAlly.pos)).Z or nil
+                local setGoal = bestAllyZ and fromCourtLocal(mySide * 9.5, COURT.FloorY + 14.5, bestAllyZ)
+                    or (aiAggressive and fromCourtLocal(mySide * 10.0, COURT.FloorY + 14.8, math.clamp(localHRP.Z * 0.6, -20, 20)) or bonusSpot)
 
                 local shouldSetInsteadOfSpike = (not mustClearNow) and (bestFrontAlly ~= nil or aiAggressive or SVB.AutoSet) and (touchesUsed < 2)
-                if wantAutoSet and shouldSetInsteadOfSpike and (now - actionCooldowns.set) > 0.40 and distToBall <= setReach and ballPos.Y >= (COURT.FloorY + 3.2) then
+                if wantAutoSet and shouldSetInsteadOfSpike and (now - actionCooldowns.set) > 0.40 and distToBall <= setReach and ballPos.Y >= (COURT.FloorY + 3.0) then
                     if passesReactionGate("set", now, aiAggressive) then
                         actionCooldowns.set = now
                         local setDir = solveBallisticAimDir(ballPos, setGoal, COURT.MaxUp, true)
                         fireActRemote("set", ballPos, setDir, 0, { origin = myHRP.Position, pt = 16 })
                     end
-                elseif wantAutoReceive and (now - actionCooldowns.bump) > 0.38 and distToBall <= bumpReach and ballPos.Y < (COURT.NetTopY + 1.4) then
+                elseif wantAutoReceive and (now - actionCooldowns.bump) > 0.38 and distToBall <= bumpReach and ballPos.Y < (COURT.NetTopY + 1.8) then
                     if passesReactionGate("receive", now, aiAggressive) then
                         actionCooldowns.bump = now
                         local chosenAct = "bump"
@@ -7594,32 +8135,35 @@ end
                         local passGoal
                         if mustClearNow then
                             passGoal = silentTargetPos
-                        elseif bestFrontAlly then
-                            passGoal = Vector3.new(mySide * 10.5, COURT.FloorY + 14.5, bestFrontAlly.pos.Z)
+                        elseif bestAllyZ then
+                            passGoal = fromCourtLocal(mySide * 10.5, COURT.FloorY + 14.5, bestAllyZ)
                         elseif aiStyle == "Defensive" then
-                            passGoal = Vector3.new(oppSide * 28.0, COURT.FloorY, 0)
+                            passGoal = fromCourtLocal(oppSide * 28.0, COURT.FloorY, 0)
                         else
-                            passGoal = Vector3.new(mySide * COURT.BonusSpotX, COURT.FloorY + 15.0, 0)
+                            passGoal = fromCourtLocal(mySide * COURT.BonusSpotX, COURT.FloorY + 15.0, 0)
                         end
                         local recDir = solveBallisticAimDir(ballPos, passGoal, mustClearNow and COURT.MaxStraight or COURT.MaxUp, true)
                         fireActRemote(chosenAct, ballPos, recDir, 0, { origin = myHRP.Position, receive = true, dig = (chosenAct == "body"), pt = 18 })
                     end
-                elseif wantAutoDive and pred and pred.landPos and pred.inBounds and (pred.landPos.X * mySide) > 2.2 and pred.landTime <= 0.46 and (now - actionCooldowns.dive) > 0.60 then
+                elseif wantAutoDive and pred and pred.landPos and landLoc and pred.inBounds and (landLoc.X * mySide) > 1.8 and pred.landTime <= 0.48 and (now - actionCooldowns.dive) > 0.60 then
                     local horizLandDist = (Vector2.new(pred.landPos.X, pred.landPos.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
                     local mvState = cachedModules.Moves and cachedModules.Moves.state
                     local canDiveNow = (not airborne) and mvState ~= "Dive" and mvState ~= "FallOver"
-                    if canDiveNow and horizLandDist <= diveReach and horizLandDist > 4.2 then
+                    if canDiveNow and horizLandDist <= diveReach and horizLandDist > 4.0 then
                         actionCooldowns.dive = now
                         local diveVec = Vector3.new(pred.landPos.X - myHRP.Position.X, 0, pred.landPos.Z - myHRP.Position.Z)
                         if diveVec.Magnitude > 0.2 then
                             local diveDir = diveVec.Unit
                             rotateCharToward(myHRP, myHum, pred.landPos)
-                            local isEdge = (math.abs(pred.landPos.X) > (COURT.HalfLength - 2.5)) or (math.abs(pred.landPos.Z) > (COURT.HalfWidth - 2.5))
+                            local isEdge = (math.abs(landLoc.X) > (COURT.HalfLength - 2.5)) or (math.abs(landLoc.Z) > (COURT.HalfWidth - 2.5))
+                            SVB_Ctx.isInternalActFire = true
                             if cachedRemotes.Act then
-                                pcall(function()
-                                    cachedRemotes.Act:FireServer(isEdge and "edgeDive" or "dive", diveDir)
-                                end)
+                                pcall(function() cachedRemotes.Act:FireServer(isEdge and "edgeDive" or "dive", diveDir) end)
                             end
+                            if cachedRemotes.ActFast and cachedRemotes.ActFast ~= cachedRemotes.Act then
+                                pcall(function() cachedRemotes.ActFast:FireServer(isEdge and "edgeDive" or "dive", diveDir) end)
+                            end
+                            SVB_Ctx.isInternalActFire = false
                             local diveSpd = math.clamp(horizLandDist / math.max(pred.landTime, 0.16), 34, 54)
                             myHRP.AssemblyLinearVelocity = Vector3.new(diveDir.X * diveSpd, 7.5, diveDir.Z * diveSpd)
                         end
@@ -7627,27 +8171,28 @@ end
                 end
             end
 
-            -- 7. Unstoppable Auto Play AI Movement & Positioning
+            -- 7. Unstoppable Auto Play AI Movement & Positioning (court-local aware)
             if aiActive then
                 local moveTarget = nil
                 local minNetX = 2.8
 
                 local enemyThreat = nil
                 for _, e in ipairs(enemies) do
-                    if (e.pos.X * oppSide) > 0 and math.abs(e.pos.X) < 18 and (e.pos.Y > COURT.FloorY + 3.6 or (ballPos - e.pos).Magnitude < 14) then
+                    local eLoc = e.localPos or toCourtLocal(e.pos)
+                    if (eLoc.X * oppSide) > 0 and math.abs(eLoc.X) < 18 and (e.pos.Y > (COURT.FloorY + 3.6) or (ballPos - e.pos).Magnitude < 14) then
                         enemyThreat = e
                         break
                     end
                 end
 
-                local ballHeadingToMe = pred and pred.landPos and ((pred.landPos.X * mySide) >= -0.5)
+                local ballHeadingToMe = pred and landLoc and ((landLoc.X * mySide) >= -0.5)
                 if letDropOut then
                     -- Back off safely so opponent's out-ball drops untouched
-                    moveTarget = Vector3.new(mySide * 24.0, COURT.FloorY, 0)
+                    moveTarget = fromCourtLocal(mySide * 24.0, COURT.FloorY, 0)
                     SVB_Ctx.lastAiState.mode = "Out-Ball Drop"
-                elseif ballHeadingToMe and pred.landPos then
-                    local clampX = math.clamp(pred.landPos.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
-                    local clampZ = math.clamp(pred.landPos.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
+                elseif ballHeadingToMe and landLoc then
+                    local clampX = math.clamp(landLoc.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
+                    local clampZ = math.clamp(landLoc.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
                     if (clampX * mySide) < minNetX then
                         clampX = mySide * minNetX
                     end
@@ -7657,7 +8202,8 @@ end
                         local interceptPt = pred.netCrossPos or pred.landPos
                         local playerSpd = math.max(myHum.WalkSpeed, 30)
                         for _, s in ipairs(pred.samples) do
-                            if (s.p.X * mySide) >= minNetX and s.p.Y >= (COURT.NetTopY - 0.5) and s.t <= 0.85 then
+                            local sLoc = toCourtLocal(s.p)
+                            if (sLoc.X * mySide) >= minNetX and s.p.Y >= (COURT.NetTopY - 0.5) and s.t <= 0.85 then
                                 local reqDist = (Vector2.new(s.p.X, s.p.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
                                 if reqDist <= (playerSpd * math.max(s.t, 0.12) + 4.5) then
                                     interceptPt = s.p
@@ -7665,28 +8211,32 @@ end
                                 end
                             end
                         end
-                        local tx = math.clamp(interceptPt.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
+                        local iLoc = toCourtLocal(interceptPt)
+                        local tx = math.clamp(iLoc.X, -COURT.HalfLength + 1.5, COURT.HalfLength - 1.5)
                         if (tx * mySide) < minNetX then tx = mySide * minNetX end
-                        local tz = math.clamp(interceptPt.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
-                        moveTarget = Vector3.new(tx, COURT.FloorY, tz)
+                        local tz = math.clamp(iLoc.Z, -COURT.HalfWidth + 1.5, COURT.HalfWidth - 1.5)
+                        moveTarget = fromCourtLocal(tx, COURT.FloorY, tz)
                         SVB_Ctx.lastAiState.mode = "Aggressive Intercept"
 
-                        local hDist = (Vector2.new(tx, tz) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
-                        if hDist < 8.5 and ballPos.Y > (COURT.FloorY + 7.2) and not airborne and (now - actionCooldowns.jump) > 0.36 then
+                        local hDist = (Vector2.new(moveTarget.X, moveTarget.Z) - Vector2.new(myHRP.Position.X, myHRP.Position.Z)).Magnitude
+                        if hDist < 8.5 and ballPos.Y > (COURT.FloorY + 7.0) and not airborne and (now - actionCooldowns.jump) > 0.36 then
                             actionCooldowns.jump = now
                             myHum.Jump = true
                         elseif hDist < 7.2 and airborne and ballPos.Y > (myHRP.Position.Y + 3.8) and (now - actionCooldowns.djump) > 0.42 then
                             actionCooldowns.djump = now
+                            SVB_Ctx.isInternalActFire = true
                             if cachedRemotes.Act then
                                 pcall(function() cachedRemotes.Act:FireServer("djump") end)
                             end
+                            SVB_Ctx.isInternalActFire = false
                             myHum:ChangeState(Enum.HumanoidStateType.Jumping)
                         end
                     elseif aiStyle == "Balanced" then
                         local allyCloser = false
-                        local mDist = (Vector2.new(myHRP.Position.X, myHRP.Position.Z) - Vector2.new(clampX, clampZ)).Magnitude
+                        local worldSave = fromCourtLocal(clampX, COURT.FloorY, clampZ)
+                        local mDist = (Vector2.new(myHRP.Position.X, myHRP.Position.Z) - Vector2.new(worldSave.X, worldSave.Z)).Magnitude
                         for _, a in ipairs(allies) do
-                            local aDist = (Vector2.new(a.pos.X, a.pos.Z) - Vector2.new(clampX, clampZ)).Magnitude
+                            local aDist = (Vector2.new(a.pos.X, a.pos.Z) - Vector2.new(worldSave.X, worldSave.Z)).Magnitude
                             if aDist + 4.5 < mDist then
                                 allyCloser = true
                                 break
@@ -7694,43 +8244,54 @@ end
                         end
                         if allyCloser then
                             if touchesUsed == 0 then
-                                moveTarget = Vector3.new(mySide * 11.5, COURT.FloorY, math.clamp(-clampZ * 0.45, -18, 18))
+                                moveTarget = fromCourtLocal(mySide * 11.5, COURT.FloorY, math.clamp(-clampZ * 0.45, -18, 18))
                             else
-                                moveTarget = Vector3.new(mySide * 22.0, COURT.FloorY, math.clamp(-clampZ * 0.35, -18, 18))
+                                moveTarget = fromCourtLocal(mySide * 22.0, COURT.FloorY, math.clamp(-clampZ * 0.35, -18, 18))
                             end
                             SVB_Ctx.lastAiState.mode = "Team Support"
                         else
-                            moveTarget = Vector3.new(clampX, COURT.FloorY, clampZ)
+                            moveTarget = worldSave
                             SVB_Ctx.lastAiState.mode = "Balanced Save"
                         end
                     else
-                        moveTarget = Vector3.new(clampX, COURT.FloorY, clampZ)
+                        moveTarget = fromCourtLocal(clampX, COURT.FloorY, clampZ)
                         SVB_Ctx.lastAiState.mode = "Defensive Receive"
                     end
                 elseif enemyThreat then
+                    local eLoc = enemyThreat.localPos or toCourtLocal(enemyThreat.pos)
                     if aiAggressive then
-                        moveTarget = Vector3.new(mySide * 5.8, COURT.FloorY, math.clamp(enemyThreat.pos.Z, -COURT.HalfWidth + 3, COURT.HalfWidth - 3))
+                        moveTarget = fromCourtLocal(mySide * 5.8, COURT.FloorY, math.clamp(eLoc.Z, -COURT.HalfWidth + 3, COURT.HalfWidth - 3))
                         SVB_Ctx.lastAiState.mode = "Net Block Shadow"
                         if (ballPos - enemyThreat.pos).Magnitude < 10 and enemyThreat.pos.Y > (COURT.FloorY + 3.5) and not airborne and (now - actionCooldowns.jump) > 0.48 then
                             actionCooldowns.jump = now
                             myHum.Jump = true
                         end
                     elseif aiStyle == "Balanced" then
-                        moveTarget = Vector3.new(mySide * 23.0, COURT.FloorY, math.clamp(-enemyThreat.pos.Z * 0.45, -20, 20))
+                        moveTarget = fromCourtLocal(mySide * 23.0, COURT.FloorY, math.clamp(-eLoc.Z * 0.45, -20, 20))
                         SVB_Ctx.lastAiState.mode = "Mid Guard"
                     else
-                        moveTarget = Vector3.new(mySide * 35.0, COURT.FloorY, math.clamp(enemyThreat.pos.Z * 0.35, -18, 18))
+                        moveTarget = fromCourtLocal(mySide * 35.0, COURT.FloorY, math.clamp(eLoc.Z * 0.35, -18, 18))
                         SVB_Ctx.lastAiState.mode = "Deep Guard"
                     end
                 else
                     local anchorX = aiAggressive and 11.5 or (aiStyle == "Balanced" and 24.0 or 35.0)
-                    moveTarget = Vector3.new(mySide * anchorX, COURT.FloorY, 0)
+                    moveTarget = fromCourtLocal(mySide * anchorX, COURT.FloorY, 0)
                     SVB_Ctx.lastAiState.mode = "Ready Anchor"
                 end
 
                 SVB_Ctx.desiredMoveTarget = moveTarget
                 SVB_Ctx.lastAiState.target = moveTarget
                 SVB_Ctx.lastAiState.inBounds = pred and pred.inBounds ~= false or true
+            end
+        elseif aiActive and myChar and myHRP and myHum then
+            -- Hold active ready stance when on a live court between rallies
+            local localHRP = toCourtLocal(myHRP.Position)
+            if math.abs(localHRP.X) <= (COURT.HalfLength + 8) and math.abs(localHRP.Z) <= (COURT.HalfWidth + 8) and math.abs(myHRP.Position.Y - COURT.FloorY) <= 16 then
+                local anchorX = aiAggressive and 11.5 or (aiStyle == "Balanced" and 24.0 or 35.0)
+                local anchorTarget = fromCourtLocal(mySide * anchorX, COURT.FloorY, 0)
+                SVB_Ctx.desiredMoveTarget = anchorTarget
+                SVB_Ctx.lastAiState.target = anchorTarget
+                SVB_Ctx.lastAiState.mode = "Ready Anchor"
             end
         end
 
@@ -7754,7 +8315,15 @@ end)()
     visGui.Name = "CoreXYZ_SVB_Visuals"
     visGui.IgnoreGuiInset = true
     visGui.ResetOnSpawn = false
-    visGui.DisplayOrder = 5
+    pcall(function()
+        if Enum.ScreenInsets then
+            visGui.ScreenInsets = Enum.ScreenInsets.None
+        end
+        if Enum.SafeAreaCompatibility then
+            visGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+        end
+    end)
+    visGui.DisplayOrder = 2147483645
     visGui.Parent = guiParent
 
     local visFolder = Instance.new("Folder")
@@ -9584,18 +10153,58 @@ end)()
                     local isInvoke = (method == "InvokeServer" or method == "invokeServer")
                     if isFire or isInvoke then
                         local rName = self.Name or ""
-                        -- 2. True Manual Silent Aim redirection
-                        if isFire and SVB.SilentAim and not SVB_Ctx.isInternalActFire and (rName == "Act" or rName == "ActFast") then
+                        -- 2. Observe real client Act/ActFast schema & apply Manual Silent Aim redirection
+                        if isFire and not SVB_Ctx.isInternalActFire and (rName == "Act" or rName == "ActFast") then
                             local action, payload = ...
-                            if (action == "slap" or action == "set" or action == "bump" or action == "serve") and type(payload) == "table" and SVB_Engine.computeManualSilentAim then
-                                local aimDir, curlSide, optPt = SVB_Engine.computeManualSilentAim(action, payload.b or payload.o)
-                                if typeof(aimDir) == "Vector3" then
-                                    payload.d = aimDir
-                                    if curlSide ~= nil and (action == "slap" or action == "serve") then
-                                        payload.cs = curlSide
+                            if type(action) == "string" and type(payload) == "table" then
+                                local sigKey = nil
+                                for _, sk in ipairs({ "sig", "signature", "s", "hash", "token", "h" }) do
+                                    if payload[sk] ~= nil then
+                                        sigKey = sk
+                                        break
                                     end
-                                    if optPt ~= nil then
-                                        payload.pt = optPt
+                                end
+                                local useClock = (type(payload.at) == "number" and payload.at < 1e9)
+                                local rec = SVB_Ctx.observedActSchema[action]
+                                if not rec then
+                                    rec = { primaryName = rName, sigKey = sigKey, useClockTime = useClock }
+                                    SVB_Ctx.observedActSchema[action] = rec
+                                else
+                                    if rec.primaryName ~= rName and not rec.secondaryName then
+                                        rec.secondaryName = rName
+                                    end
+                                    if sigKey and not rec.sigKey then
+                                        rec.sigKey = sigKey
+                                    end
+                                end
+                                local anyRec = SVB_Ctx.observedActSchema._any
+                                if not anyRec then
+                                    SVB_Ctx.observedActSchema._any = { primaryName = rName, sigKey = sigKey, useClockTime = useClock }
+                                else
+                                    if anyRec.primaryName ~= rName and not anyRec.secondaryName then
+                                        anyRec.secondaryName = rName
+                                    end
+                                    if sigKey and not anyRec.sigKey then
+                                        anyRec.sigKey = sigKey
+                                    end
+                                end
+
+                                if SVB.SilentAim and (action == "slap" or action == "set" or action == "bump" or action == "serve") and SVB_Engine.computeManualSilentAim then
+                                    local aimDir, curlSide, optPt = SVB_Engine.computeManualSilentAim(action, payload.b or payload.o)
+                                    if typeof(aimDir) == "Vector3" then
+                                        payload.d = aimDir
+                                        if curlSide ~= nil and (action == "slap" or action == "serve") then
+                                            payload.cs = curlSide
+                                        end
+                                        if optPt ~= nil then
+                                            payload.pt = optPt
+                                        end
+                                        if sigKey and SVB_Engine.signPayloadIfNeeded then
+                                            local newSig = SVB_Engine.signPayloadIfNeeded(action, payload)
+                                            if newSig ~= nil then
+                                                payload[sigKey] = newSig
+                                            end
+                                        end
                                     end
                                 end
                             end
@@ -10128,6 +10737,7 @@ end)()
 
     createToggle(offenseSec, "Auto Spike", false, function(val)
         SVB.AutoSpike = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
     end, { ShowKeybindBadge = true })
 
     createDropdown(offenseSec, "Spike", { "Default", "Jump-Only" }, "Default", function(opt)
@@ -10152,6 +10762,7 @@ end)()
 
     createToggle(offenseSec, "Auto Serve", false, function(val)
         SVB.AutoServe = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
     end)
 
     createToggle(offenseSec, "Serve Jump", true, function(val)
@@ -10182,10 +10793,12 @@ end)()
     -- Defense
     createToggle(defenseSec, "Auto Set", false, function(val)
         SVB.AutoSet = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
     end)
 
     createToggle(defenseSec, "Auto Receive", false, function(val)
         SVB.AutoReceive = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
     end)
 
     createDropdown(defenseSec, "Receive", { "Smart", "High Bump", "Quick Set", "Body Save" }, "Smart", function(opt)
@@ -10194,10 +10807,12 @@ end)()
 
     createToggle(defenseSec, "Auto Block", false, function(val)
         SVB.AutoBlock = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
     end)
 
     createToggle(defenseSec, "Auto Dive", false, function(val)
         SVB.AutoDive = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
     end)
 
     createToggle(defenseSec, "No Dive Slowdown", false, function(val)
@@ -10213,6 +10828,7 @@ end)()
     -- Hitbox
     createToggle(hitboxSec, "Ball Hitbox", false, function(val)
         SVB.BallHitbox = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
         pcall(SVB_Engine.syncAllHooks)
     end)
 
@@ -10237,6 +10853,7 @@ end)()
     -- Left 1: AI
     createToggle(aiSec, "Auto Play", false, function(val)
         SVB.AutoPlay = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
         pcall(SVB_Engine.syncAllHooks)
     end, { ShowKeybindBadge = true })
 
@@ -12918,6 +13535,10 @@ do
             end
         end
 
+        if State.stepSVBMovement then
+            pcall(State.stepSVBMovement)
+        end
+
         -- Character NoClip (Uses cached local parts array -> Zero GetDescendants per frame!)
         if ConfigState.NoClip then
             for i = 1, #State.cachedLocalParts do
@@ -13014,6 +13635,10 @@ do
             refreshLocalCharacterCache(myChar)
         end
         local myHRP = State.cachedLocalHRP
+
+        if State.stepSVBMovement then
+            pcall(State.stepSVBMovement)
+        end
 
         -- Orbit Player Movement
         if State.orbitingPlayerName and myHRP then
