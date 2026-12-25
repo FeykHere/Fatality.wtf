@@ -1536,7 +1536,7 @@ do
         "[+] Ballistic Net-Clearing Silent Aim, Shot Modes, Manual Hook & Out-of-Bounds Awareness",
         "[+] Unstoppable Aggressive AI (3-Touch IQ, Anti-Block Feints, Apex Air-Kills & Velocity Prediction)",
         "[+] Custom Ball Trails (6 Styles + Dual Color) & Custom Hit Effects / Hit Sounds + Rally HUD",
-        "[+] Auto Coach/Mastery, BoomSpin, Upgrade Priority, Client Spoofer & Full Unload Cleanup",
+        "[+] Auto Coach/Mastery, BoomSpin, Free-Only Auto Claim, Unlock All (Cosmetics/Titles/Moves) & Clean Unload",
     })
 
     local function closeChangelogModal()
@@ -6330,14 +6330,8 @@ local SVB = {
     ESPCooldown = false,
     DisableScreenShake = false,
     DisableHitstopFreeze = false,
-    -- Visuals Cosmetics & Spoofer
+    -- Visuals Cosmetics
     UnlockAllCosmetics = false,
-    SpoofStyleEnabled = false,
-    SpoofStyleValue = "Default",
-    SpoofAuraEnabled = false,
-    SpoofAuraValue = "None",
-    SpoofTitleEnabled = false,
-    SpoofTitleValue = "GRANDMASTER",
 }
 State.__SVBState = SVB
 
@@ -6450,6 +6444,7 @@ local SVB_Ctx = {
     svbConns = {},
     envRoot = (type(getgenv) == "function" and getgenv()) or _G,
     isInternalActFire = false,
+    suppressPromptsUntil = 0,
     manualYieldUntil = 0,
     desiredMoveTarget = nil,
     desiredSteerMoveDir = nil,
@@ -9060,6 +9055,292 @@ end)()
     end
 
     local RARITY_RANK = { Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythic = 5, Dev = 6 }
+    local function setAttrIfChanged(attrName, val)
+        if not LocalPlayer then return end
+        local cur = LocalPlayer:GetAttribute(attrName)
+        if cur ~= val then
+            pcall(function() LocalPlayer:SetAttribute(attrName, val) end)
+        end
+    end
+
+    -- ========================================================================
+    -- COSMETICS / MOVES / TITLES UNLOCK ALL + 159-ROBUX PROMPT BLOCKING + SILENT AIM HOOK
+    -- ========================================================================
+    local SVB_COSMETICS_FILE = CONFIG_FOLDER .. "/UnlockedCosmetics.json"
+    local SLAP_SLOTS = { "Ball", "Explosion", "Gloves", "Fire", "Serve", "HitFxServe", "HitFxSpike", "Hat", "Cape", "Move", "Trail", "Banner" }
+    local cosState = {
+        realDefaults = nil,
+        realAttrNames = nil,
+        realOwnedSets = { Cosmetics = {}, Styles = {}, Auras = {}, Titles = {}, Moves = {}, Emotes = {} },
+        realValueObjects = {},
+        wrappedPredicates = {},
+        savedEquipped = { Loadout = {}, EmoteWheel = {}, Aura = nil, Style = nil, Title = nil, Move = nil },
+        hookedMetatable = false,
+        catalogs = nil,
+    }
+
+    local function loadSavedSVBCosmetics()
+        local decoded = safeJsonDecode(safeReadFile(SVB_COSMETICS_FILE))
+        if type(decoded) == "table" then
+            if type(decoded.Loadout) == "table" then cosState.savedEquipped.Loadout = decoded.Loadout end
+            if type(decoded.EmoteWheel) == "table" then cosState.savedEquipped.EmoteWheel = decoded.EmoteWheel end
+            if type(decoded.Aura) == "string" then cosState.savedEquipped.Aura = decoded.Aura end
+            if type(decoded.Style) == "string" then cosState.savedEquipped.Style = decoded.Style end
+            if type(decoded.Title) == "string" then cosState.savedEquipped.Title = decoded.Title end
+            if type(decoded.Move) == "string" then cosState.savedEquipped.Move = decoded.Move end
+        end
+    end
+    local function saveSVBCosmetics()
+        local enc, ok = safeJsonEncode(cosState.savedEquipped)
+        if ok and enc and enc ~= "{}" then
+            safeWriteFile(SVB_COSMETICS_FILE, enc)
+        end
+    end
+    loadSavedSVBCosmetics()
+
+    local function indexJsonIntoSet(rawVal, outSet)
+        if type(rawVal) ~= "string" or rawVal == "" then return end
+        local dec = safeJsonDecode(rawVal)
+        if type(dec) == "table" then
+            for k, v in pairs(dec) do
+                if type(k) == "number" and type(v) == "string" and v ~= "" then
+                    outSet[v] = true
+                elseif type(k) == "string" and v == true then
+                    outSet[k] = true
+                end
+            end
+        end
+    end
+
+    local function captureRealSVBDefaults(force)
+        if cosState.realDefaults ~= nil and not force then return end
+        if not LocalPlayer then return end
+        cosState.realDefaults = {}
+        cosState.realAttrNames = {}
+        local okAttrs, attrs = pcall(function() return LocalPlayer:GetAttributes() end)
+        if okAttrs and type(attrs) == "table" then
+            for k, v in pairs(attrs) do
+                cosState.realDefaults[k] = v
+                table.insert(cosState.realAttrNames, k)
+            end
+        end
+        for _, key in ipairs({
+            "Owned", "Loadout", "EmoteWheel", "Gloves", "Styles", "Style", "StyleOn",
+            "AuraOwned", "Aura", "AuraOn", "Title", "TitlesAll", "Titles", "TitlesOwned",
+            "OwnedTitles", "UnlockedTitles", "Moves", "MovesOwned", "OwnedMoves",
+            "UnlockedMoves", "MovesAll", "Move", "EquippedMove", "SelectedMove",
+            "Techniques", "TechniquesOwned", "OwnedTechniques",
+        }) do
+            if cosState.realDefaults[key] == nil then
+                cosState.realDefaults[key] = LocalPlayer:GetAttribute(key)
+            end
+        end
+        cosState.realOwnedSets = { Cosmetics = {}, Styles = {}, Auras = {}, Titles = {}, Moves = {}, Emotes = {} }
+        indexJsonIntoSet(cosState.realDefaults.Owned, cosState.realOwnedSets.Cosmetics)
+        indexJsonIntoSet(cosState.realDefaults.Styles, cosState.realOwnedSets.Styles)
+        indexJsonIntoSet(cosState.realDefaults.AuraOwned, cosState.realOwnedSets.Auras)
+        for attrK, attrV in pairs(cosState.realDefaults) do
+            local kl = string.lower(tostring(attrK))
+            if string.find(kl, "title", 1, true) and kl ~= "title" then
+                indexJsonIntoSet(attrV, cosState.realOwnedSets.Titles)
+            elseif (string.find(kl, "move", 1, true) or string.find(kl, "tech", 1, true))
+                and kl ~= "move" and kl ~= "equippedmove" and kl ~= "selectedmove" and kl ~= "activemove"
+            then
+                indexJsonIntoSet(attrV, cosState.realOwnedSets.Moves)
+            elseif string.find(kl, "emote", 1, true) and kl ~= "emotewheel" then
+                indexJsonIntoSet(attrV, cosState.realOwnedSets.Emotes)
+            end
+        end
+    end
+
+    local function extractIdsFromTable(tbl, outList, seen)
+        if type(tbl) ~= "table" then return end
+        local function addId(idVal)
+            if type(idVal) == "string" and idVal ~= "" then
+                local low = string.lower(idVal)
+                if low ~= "none" and not seen[idVal] then
+                    seen[idVal] = true
+                    table.insert(outList, idVal)
+                end
+            end
+        end
+        for _, subKey in ipairs({ "List", "Items", "Catalog", "Titles", "Moves", "Styles", "Auras", "Emotes", "All", "Unlockables" }) do
+            local sub = rawget(tbl, subKey)
+            if type(sub) == "table" then
+                for k, v in pairs(sub) do
+                    if type(v) == "table" then
+                        addId(v.Id or v.id or v.ID or v.Key or v.key or v.Name or (type(k) == "string" and k or nil))
+                    elseif type(v) == "string" and type(k) == "number" then
+                        addId(v)
+                    elseif type(k) == "string" and v == true then
+                        addId(k)
+                    end
+                end
+            end
+        end
+        for k, v in pairs(tbl) do
+            if type(k) == "number" and type(v) == "table" then
+                addId(v.Id or v.id or v.ID or v.Key or v.key or v.Name)
+            elseif type(k) == "string" and type(v) == "table" then
+                if rawget(v, "Id") or rawget(v, "id") or rawget(v, "Price") or rawget(v, "Cost") or rawget(v, "Robux") or rawget(v, "Rarity") or rawget(v, "DisplayName") then
+                    addId(rawget(v, "Id") or rawget(v, "id") or k)
+                end
+            end
+        end
+    end
+
+    local function collectCatalogs()
+        local cats = {
+            cosmetics = {}, cosmeticsSeen = {},
+            styles = {}, stylesSeen = {},
+            auras = {}, aurasSeen = {},
+            titles = {}, titlesSeen = {},
+            moves = {}, movesSeen = {},
+            emotes = {}, emotesSeen = {},
+        }
+        for _, em in ipairs(EMOTE_LIST) do
+            if not cats.emotesSeen[em.id] then
+                cats.emotesSeen[em.id] = true
+                table.insert(cats.emotes, em.id)
+            end
+            if not cats.cosmeticsSeen[em.id] then
+                cats.cosmeticsSeen[em.id] = true
+                table.insert(cats.cosmetics, em.id)
+            end
+        end
+        local roots = {}
+        if ReplicatedStorage then
+            for _, fName in ipairs({ "Shared", "Data", "Modules", "Config" }) do
+                local f = ReplicatedStorage:FindFirstChild(fName)
+                if f then table.insert(roots, f) end
+            end
+        end
+        for _, folder in ipairs(roots) do
+            for _, child in ipairs(folder:GetChildren()) do
+                if child:IsA("ModuleScript") then
+                    local okReq, mod = pcall(require, child)
+                    if okReq and type(mod) == "table" then
+                        local nl = string.lower(child.Name)
+                        if string.find(nl, "cosmetic", 1, true) or nl == "shop" or nl == "store" or nl == "items" then
+                            extractIdsFromTable(mod, cats.cosmetics, cats.cosmeticsSeen)
+                            if type(mod.Items) == "table" then
+                                for itemId, itemInfo in pairs(mod.Items) do
+                                    if type(itemId) == "string" and type(itemInfo) == "table" then
+                                        local slotL = string.lower(tostring(itemInfo.Slot or itemInfo.slot or itemInfo.Category or itemInfo.Type or ""))
+                                        if string.find(slotL, "title", 1, true) and not cats.titlesSeen[itemId] then
+                                            cats.titlesSeen[itemId] = true
+                                            table.insert(cats.titles, itemId)
+                                        elseif (string.find(slotL, "move", 1, true) or string.find(slotL, "tech", 1, true) or string.find(slotL, "skill", 1, true)) and not cats.movesSeen[itemId] then
+                                            cats.movesSeen[itemId] = true
+                                            table.insert(cats.moves, itemId)
+                                        elseif string.find(slotL, "emote", 1, true) and not cats.emotesSeen[itemId] then
+                                            cats.emotesSeen[itemId] = true
+                                            table.insert(cats.emotes, itemId)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        if string.find(nl, "style", 1, true) then
+                            extractIdsFromTable(mod, cats.styles, cats.stylesSeen)
+                        elseif string.find(nl, "aura", 1, true) then
+                            extractIdsFromTable(mod, cats.auras, cats.aurasSeen)
+                        elseif string.find(nl, "title", 1, true) then
+                            extractIdsFromTable(mod, cats.titles, cats.titlesSeen)
+                        elseif string.find(nl, "move", 1, true) or string.find(nl, "tech", 1, true) or string.find(nl, "skill", 1, true) or string.find(nl, "abil", 1, true) then
+                            extractIdsFromTable(mod, cats.moves, cats.movesSeen)
+                        elseif string.find(nl, "emote", 1, true) then
+                            extractIdsFromTable(mod, cats.emotes, cats.emotesSeen)
+                        elseif nl == "config" then
+                            if type(mod.Titles) == "table" then extractIdsFromTable(mod.Titles, cats.titles, cats.titlesSeen) end
+                            if type(mod.Moves) == "table" then extractIdsFromTable(mod.Moves, cats.moves, cats.movesSeen) end
+                            if type(mod.Styles) == "table" then extractIdsFromTable(mod.Styles, cats.styles, cats.stylesSeen) end
+                            if type(mod.Auras) == "table" then extractIdsFromTable(mod.Auras, cats.auras, cats.aurasSeen) end
+                            if type(mod.Cosmetics) == "table" then extractIdsFromTable(mod.Cosmetics, cats.cosmetics, cats.cosmeticsSeen) end
+                        end
+                    end
+                end
+            end
+        end
+        cosState.catalogs = cats
+        return cats
+    end
+
+    local PREDICATE_ALLOW = {
+        owns = true, isowned = true, hasunlocked = true, isunlocked = true,
+        ownsitem = true, ownscosmetic = true, ownsstyle = true, ownsaura = true,
+        ownstitle = true, ownsmove = true, hasmove = true, hastitle = true,
+        hasstyle = true, hasaura = true, canusecosmetic = true, canwear = true,
+        canequip = true, unlocked = true,
+    }
+    local function syncClientOwnershipPredicates(enable)
+        if not enable then
+            for _, rec in ipairs(cosState.wrappedPredicates) do
+                pcall(function() rec.tbl[rec.key] = rec.orig end)
+            end
+            table.clear(cosState.wrappedPredicates)
+            return
+        end
+        if #cosState.wrappedPredicates > 0 then return end
+        local scanFolders = {}
+        local sh = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
+        if sh then table.insert(scanFolders, sh) end
+        local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+        local cl = ps and ps:FindFirstChild("Client")
+        if cl then table.insert(scanFolders, cl) end
+        for _, folder in ipairs(scanFolders) do
+            for _, m in ipairs(folder:GetChildren()) do
+                if m:IsA("ModuleScript") then
+                    local ml = string.lower(m.Name)
+                    if string.find(ml, "cosmetic", 1, true)
+                        or string.find(ml, "style", 1, true)
+                        or string.find(ml, "aura", 1, true)
+                        or string.find(ml, "title", 1, true)
+                        or string.find(ml, "move", 1, true)
+                        or string.find(ml, "shop", 1, true)
+                        or string.find(ml, "store", 1, true)
+                        or string.find(ml, "locker", 1, true)
+                        or string.find(ml, "emote", 1, true)
+                    then
+                        local okR, tbl = pcall(require, m)
+                        if okR and type(tbl) == "table" then
+                            for k, v in pairs(tbl) do
+                                if type(k) == "string" and type(v) == "function" and PREDICATE_ALLOW[string.lower(k)] then
+                                    local origFn = v
+                                    table.insert(cosState.wrappedPredicates, { tbl = tbl, key = k, orig = origFn })
+                                    tbl[k] = function(...)
+                                        if SVB.UnlockAllCosmetics and not SVB.Unloaded then
+                                            return true
+                                        end
+                                        return origFn(...)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function encodeListForSample(sampleVal, idList)
+        local isDict = false
+        if type(sampleVal) == "string" then
+            local trimmed = sampleVal:match("^%s*(.)")
+            if trimmed == "{" then
+                isDict = true
+            end
+        end
+        if isDict then
+            local d = {}
+            for _, id in ipairs(idList) do d[id] = true end
+            local enc, ok = safeJsonEncode(d)
+            return ok and enc or "{}"
+        end
+        local enc, ok = safeJsonEncode(idList)
+        return ok and enc or "[]"
+    end
+
     local function equipBestOwnedAura()
         resolveExtraRemotes()
         local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
@@ -9069,7 +9350,7 @@ end)()
         local bestId, bestScore, bestIsServerOwned = nil, -1, false
         for _, aura in ipairs(aurasMod.List) do
             if type(aura) == "table" and aura.Id then
-                local realOwned = (ownedMap[aura.Id] == true)
+                local realOwned = (cosState.realOwnedSets.Auras[aura.Id] == true) or (ownedMap[aura.Id] == true and not SVB.UnlockAllCosmetics)
                 if SVB.UnlockAllCosmetics or realOwned then
                     local st = type(aura.Stats) == "table" and aura.Stats or {}
                     local score = ((tonumber(st.speed) or 0) + (tonumber(st.reach) or 0)) * 10 + (RARITY_RANK[aura.Rarity] or 1)
@@ -9087,142 +9368,193 @@ end)()
                     extraRemotes.Auras:FireServer("equip", { id = bestId, where = "sheet" })
                 end)
             elseif SVB.UnlockAllCosmetics then
-                pcall(function()
-                    LocalPlayer:SetAttribute("Aura", bestId)
-                    LocalPlayer:SetAttribute("AuraOn", true)
-                end)
+                cosState.savedEquipped.Aura = bestId
+                setAttrIfChanged("Aura", bestId)
+                setAttrIfChanged("AuraOn", true)
             end
         end
     end
-
-    -- Cached lobby prompt tracker (zero GetDescendants() stutter loop)
-    local cachedLobbyPrompts = {}
-    local function registerLobbyPrompt(obj)
-        if obj and obj:IsA("ProximityPrompt") then
-            local nm = string.lower(tostring((obj.Parent and obj.Parent.Name or "") .. " " .. obj.ObjectText .. " " .. obj.ActionText))
-            if string.find(nm, "present") or string.find(nm, "stocking") or string.find(nm, "gift") or string.find(nm, "crate") or string.find(nm, "reward") then
-                cachedLobbyPrompts[obj] = true
-            end
-        end
-    end
-    local lobbyPromptsInitialScanned = false
-    SVB_Engine.trackConn(workspace.DescendantAdded:Connect(function(desc)
-        if SVB.AutoClaimRewards then
-            registerLobbyPrompt(desc)
-        end
-    end))
 
     local function sweepClaimAllRewards()
         resolveExtraRemotes()
+        SVB_Ctx.suppressPromptsUntil = os.clock() + 0.65
+        if SVB_Engine.ensureSVBNamecallHook then
+            pcall(SVB_Engine.ensureSVBNamecallHook)
+        end
+        -- Strictly FREE rewards only: NO wheel spin, NO paid pass/all claim, NO future/missed Robux Advent days, NO shop/crate prompts
+        if extraRemotes.FirstPlay then
+            if LocalPlayer:GetAttribute("DayOneCrate") == true then
+                pcall(function() extraRemotes.FirstPlay:FireServer("dayOne") end)
+            end
+            if not extraTimers.didFirstPlayTap then
+                extraTimers.didFirstPlayTap = true
+                pcall(function() extraRemotes.FirstPlay:FireServer("tap") end)
+            end
+        end
+        if extraRemotes.FirstLook and not extraTimers.didFirstLookClear then
+            extraTimers.didFirstLookClear = true
+            pcall(function() extraRemotes.FirstLook:FireServer("clear", {}) end)
+        end
+        if extraRemotes.Store then
+            if LocalPlayer:GetAttribute("SocialGiftClaimed") ~= true and not extraTimers.didSocialGift then
+                extraTimers.didSocialGift = true
+                pcall(function() extraRemotes.Store:FireServer("socialGift", {}) end)
+            end
+            if not extraTimers.didAdventMatch then
+                extraTimers.didAdventMatch = true
+                pcall(function() extraRemotes.Store:FireServer("adventMatch") end)
+            end
+            local adventDay = tonumber(LocalPlayer:GetAttribute("AdventDay")) or 0
+            if adventDay >= 1 and adventDay <= 25 and extraTimers.lastAdventDayClaimed ~= adventDay then
+                extraTimers.lastAdventDayClaimed = adventDay
+                pcall(function() extraRemotes.Store:FireServer("advent") end)
+                pcall(function() extraRemotes.Store:FireServer("xmasOpen", { n = adventDay }) end)
+            end
+        end
+        if extraRemotes.Coach and not extraTimers.didCoachLearned then
+            extraTimers.didCoachLearned = true
+            pcall(function() extraRemotes.Coach:FireServer("learned", "all") end)
+        end
+        if extraRemotes.Mastery then
+            pcall(function() extraRemotes.Mastery:FireServer("claimAll") end)
+        end
+        if extraRemotes.TechniqueMastery then
+            pcall(function() extraRemotes.TechniqueMastery:FireServer("claimAll") end)
+        end
         if extraRemotes.BoomSpin then
             local spins = tonumber(LocalPlayer:GetAttribute("BoomSpins")) or 0
             if spins > 0 then
                 pcall(function() extraRemotes.BoomSpin:FireServer("spin", { n = 1 }) end)
             end
         end
-        if extraRemotes.FirstPlay then
-            if LocalPlayer:GetAttribute("DayOneCrate") == true then
-                pcall(function() extraRemotes.FirstPlay:FireServer("dayOne") end)
-            end
-            pcall(function() extraRemotes.FirstPlay:FireServer("tap") end)
-        end
-        if extraRemotes.FirstLook then
-            pcall(function() extraRemotes.FirstLook:FireServer("clear", {}) end)
-        end
-        if extraRemotes.Store then
-            pcall(function() extraRemotes.Store:FireServer("socialGift", {}) end)
-            pcall(function() extraRemotes.Store:FireServer("advent") end)
-            pcall(function() extraRemotes.Store:FireServer("adventMatch") end)
-            pcall(function() extraRemotes.Store:FireServer("wheel", {}) end)
-            local adventDay = tonumber(LocalPlayer:GetAttribute("AdventDay")) or 0
-            for d = 1, math.max(adventDay, 12) do
-                if d <= 25 then
-                    pcall(function() extraRemotes.Store:FireServer("xmasOpen", { n = d }) end)
-                end
-            end
-        end
-        if extraRemotes.ClaimReward then
-            pcall(function() extraRemotes.ClaimReward:FireServer("all") end)
-            pcall(function() extraRemotes.ClaimReward:FireServer("pass") end)
-        end
-        if extraRemotes.Coach then
-            pcall(function() extraRemotes.Coach:FireServer("learned", "all") end)
-        end
-        if extraRemotes.Mastery then
-            pcall(function() extraRemotes.Mastery:FireServer("hello") end)
-            pcall(function() extraRemotes.Mastery:FireServer("claimAll") end)
-        end
-        if extraRemotes.TechniqueMastery then
-            pcall(function() extraRemotes.TechniqueMastery:FireServer("claimAll") end)
-        end
-        if Env.fireproximityprompt and workspace then
-            if not lobbyPromptsInitialScanned then
-                lobbyPromptsInitialScanned = true
-                for _, obj in ipairs(workspace:GetDescendants()) do
-                    registerLobbyPrompt(obj)
-                end
-            end
-            for promptObj in pairs(cachedLobbyPrompts) do
-                if not promptObj or not promptObj.Parent then
-                    cachedLobbyPrompts[promptObj] = nil
-                elseif promptObj.Enabled then
-                    pcall(Env.fireproximityprompt, promptObj)
-                end
-            end
-        end
     end
     SVB_Engine.claimEverythingNow = function()
+        extraTimers.didSocialGift = nil
+        extraTimers.didAdventMatch = nil
+        extraTimers.lastAdventDayClaimed = nil
+        extraTimers.didCoachLearned = nil
         sweepClaimAllRewards()
-        notify("Game", "Swept Rewards, Spins, Coach, Mastery & Crates!", 3)
+        notify("Game", "Swept Free Rewards, Today's Advent & Mastery!", 3)
     end
 
-    -- ========================================================================
-    -- COSMETICS (UNLOCK ALL + SPOOFERS) + SHARED MANUAL SILENT AIM __namecall
-    -- ========================================================================
-    local SVB_COSMETICS_FILE = CONFIG_FOLDER .. "/UnlockedCosmetics.json"
-    local SLAP_SLOTS = { "Ball", "Explosion", "Gloves", "Fire", "Serve", "HitFxServe", "HitFxSpike", "Hat", "Cape" }
-    local cosState = {
-        realDefaults = nil,
-        savedEquipped = { Loadout = {}, EmoteWheel = {}, Aura = nil, Style = nil, Title = nil },
-        hookedMetatable = false,
+    local function applyLocalCosmeticAction(rNameLower, actionLower, itemId, slot, wheelIdx)
+        local isUnequip = (actionLower == "unequip" or actionLower == "unwear" or actionLower == "remove" or actionLower == "clear")
+        local cleanId = isUnequip and "" or tostring(itemId or "")
+        local slotLower = string.lower(tostring(slot or ""))
+
+        if slotLower == "emote" or string.find(rNameLower, "emote", 1, true) then
+            local idx = math.clamp(tonumber(wheelIdx) or 1, 1, 8)
+            cosState.savedEquipped.EmoteWheel = cosState.savedEquipped.EmoteWheel or {}
+            for ei = 1, 8 do
+                if cosState.savedEquipped.EmoteWheel[ei] == nil then
+                    cosState.savedEquipped.EmoteWheel[ei] = ""
+                end
+            end
+            cosState.savedEquipped.EmoteWheel[idx] = cleanId
+            local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
+            if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
+        elseif string.find(rNameLower, "aura", 1, true) or slotLower == "aura" then
+            cosState.savedEquipped.Aura = (cleanId ~= "" and cleanId ~= "None") and cleanId or nil
+            pcall(function()
+                LocalPlayer:SetAttribute("Aura", cleanId ~= "" and cleanId or "None")
+                LocalPlayer:SetAttribute("AuraOn", (cleanId ~= "" and cleanId ~= "None"))
+            end)
+        elseif string.find(rNameLower, "style", 1, true) or slotLower == "style" then
+            cosState.savedEquipped.Style = (cleanId ~= "") and cleanId or nil
+            pcall(function()
+                LocalPlayer:SetAttribute("Style", cleanId ~= "" and cleanId or "Default")
+                LocalPlayer:SetAttribute("StyleOn", cleanId ~= "")
+            end)
+        elseif string.find(rNameLower, "title", 1, true) or slotLower == "title" then
+            cosState.savedEquipped.Title = (cleanId ~= "") and cleanId or nil
+            pcall(function() LocalPlayer:SetAttribute("Title", cleanId ~= "" and cleanId or nil) end)
+        elseif string.find(rNameLower, "move", 1, true) or string.find(rNameLower, "tech", 1, true)
+            or string.find(rNameLower, "skill", 1, true) or string.find(rNameLower, "abil", 1, true)
+            or slotLower == "move" or slotLower == "technique"
+        then
+            cosState.savedEquipped.Move = (cleanId ~= "") and cleanId or nil
+            cosState.savedEquipped.Loadout = cosState.savedEquipped.Loadout or {}
+            cosState.savedEquipped.Loadout.Move = (cleanId ~= "") and cleanId or nil
+            pcall(function()
+                local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
+                curLoadout.Move = (cleanId ~= "") and cleanId or nil
+                local encL, okL = safeJsonEncode(curLoadout)
+                if okL then LocalPlayer:SetAttribute("Loadout", encL) end
+                for _, mAttr in ipairs({ "Move", "EquippedMove", "SelectedMove", "ActiveMove" }) do
+                    if LocalPlayer:GetAttribute(mAttr) ~= nil or mAttr == "Move" or mAttr == "EquippedMove" then
+                        LocalPlayer:SetAttribute(mAttr, (cleanId ~= "") and cleanId or nil)
+                    end
+                end
+            end)
+        elseif slot and slot ~= "" then
+            cosState.savedEquipped.Loadout = cosState.savedEquipped.Loadout or {}
+            cosState.savedEquipped.Loadout[slot] = (cleanId ~= "") and cleanId or nil
+            pcall(function()
+                local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
+                curLoadout[slot] = (cleanId ~= "") and cleanId or nil
+                local encL, okL = safeJsonEncode(curLoadout)
+                if okL then LocalPlayer:SetAttribute("Loadout", encL) end
+                if slotLower == "gloves" then
+                    LocalPlayer:SetAttribute("Gloves", (cleanId ~= "") and cleanId or nil)
+                end
+            end)
+        elseif cleanId ~= "" then
+            -- Infer slot from Cosmetics module if item clicked without explicit slot
+            local inferredSlot = nil
+            pcall(function()
+                local sh = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
+                local cm = SVB_Engine.safeRequireChild(sh, "Cosmetics")
+                local info = cm and type(cm.Items) == "table" and cm.Items[cleanId]
+                if type(info) == "table" then
+                    inferredSlot = info.Slot or info.slot or info.Category or info.Type
+                end
+            end)
+            if type(inferredSlot) == "string" and inferredSlot ~= "" then
+                cosState.savedEquipped.Loadout = cosState.savedEquipped.Loadout or {}
+                cosState.savedEquipped.Loadout[inferredSlot] = cleanId
+                pcall(function()
+                    local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
+                    curLoadout[inferredSlot] = cleanId
+                    local encL, okL = safeJsonEncode(curLoadout)
+                    if okL then LocalPlayer:SetAttribute("Loadout", encL) end
+                    if string.lower(inferredSlot) == "gloves" then
+                        LocalPlayer:SetAttribute("Gloves", cleanId)
+                    end
+                end)
+            end
+        end
+        task.defer(saveSVBCosmetics)
+    end
+
+    local function isRealServerOwned(rNameLower, actionLower, itemId, slot)
+        if actionLower == "buy" or actionLower == "purchase" or actionLower == "unlock" or actionLower == "prompt" then
+            return false
+        end
+        local idStr = tostring(itemId or "")
+        if idStr == "" then return true end
+        local sets = cosState.realOwnedSets
+        local slotLower = string.lower(tostring(slot or ""))
+        if slotLower == "emote" or string.find(rNameLower, "emote", 1, true) then
+            return sets.Emotes[idStr] == true or sets.Cosmetics[idStr] == true
+        elseif string.find(rNameLower, "aura", 1, true) or slotLower == "aura" then
+            return sets.Auras[idStr] == true
+        elseif string.find(rNameLower, "style", 1, true) or slotLower == "style" then
+            return sets.Styles[idStr] == true or idStr == "Default"
+        elseif string.find(rNameLower, "title", 1, true) or slotLower == "title" then
+            return sets.Titles[idStr] == true
+        elseif string.find(rNameLower, "move", 1, true) or string.find(rNameLower, "tech", 1, true) or string.find(rNameLower, "skill", 1, true) or slotLower == "move" then
+            return sets.Moves[idStr] == true
+        else
+            return sets.Cosmetics[idStr] == true
+        end
+    end
+
+    local COSMETIC_REMOTE_KEYWORDS = { "store", "shop", "cosmetic", "aura", "style", "title", "move", "tech", "skill", "abil", "emote", "locker", "inventory", "loadout", "pass", "prompt" }
+    local COSMETIC_ACTIONS = {
+        equip = true, wear = true, select = true, set = true, use = true, activate = true,
+        unequip = true, unwear = true, remove = true, clear = true, toggle = true,
+        buy = true, purchase = true, unlock = true, prompt = true,
     }
-
-    local function loadSavedSVBCosmetics()
-        local decoded = safeJsonDecode(safeReadFile(SVB_COSMETICS_FILE))
-        if type(decoded) == "table" then
-            if type(decoded.Loadout) == "table" then cosState.savedEquipped.Loadout = decoded.Loadout end
-            if type(decoded.EmoteWheel) == "table" then cosState.savedEquipped.EmoteWheel = decoded.EmoteWheel end
-            if type(decoded.Aura) == "string" then cosState.savedEquipped.Aura = decoded.Aura end
-            if type(decoded.Style) == "string" then cosState.savedEquipped.Style = decoded.Style end
-            if type(decoded.Title) == "string" then cosState.savedEquipped.Title = decoded.Title end
-        end
-    end
-    local function saveSVBCosmetics()
-        local enc, ok = safeJsonEncode(cosState.savedEquipped)
-        if ok and enc and enc ~= "{}" then
-            safeWriteFile(SVB_COSMETICS_FILE, enc)
-        end
-    end
-    loadSavedSVBCosmetics()
-
-    local function captureRealSVBDefaults(force)
-        if cosState.realDefaults ~= nil and not force then return end
-        if not LocalPlayer then return end
-        cosState.realDefaults = {
-            Owned = LocalPlayer:GetAttribute("Owned"),
-            Loadout = LocalPlayer:GetAttribute("Loadout"),
-            EmoteWheel = LocalPlayer:GetAttribute("EmoteWheel"),
-            Gloves = LocalPlayer:GetAttribute("Gloves"),
-            Styles = LocalPlayer:GetAttribute("Styles"),
-            Style = LocalPlayer:GetAttribute("Style"),
-            StyleOn = LocalPlayer:GetAttribute("StyleOn"),
-            AuraOwned = LocalPlayer:GetAttribute("AuraOwned"),
-            Aura = LocalPlayer:GetAttribute("Aura"),
-            AuraOn = LocalPlayer:GetAttribute("AuraOn"),
-            Title = LocalPlayer:GetAttribute("Title"),
-            TitlesAll = LocalPlayer:GetAttribute("TitlesAll"),
-        }
-    end
 
     local function ensureSVBNamecallHook()
         if cosState.hookedMetatable then return true end
@@ -9233,76 +9565,78 @@ end)()
             local oldNamecall
             oldNamecall = hookMeta(game, "__namecall", function(self, ...)
                 local method = type(getnamecallmethod) == "function" and getnamecallmethod() or ""
-                if (method == "FireServer" or method == "fireServer") and type(envRoot.__CoreXYZ_SVB_HookState) == "table" and envRoot.__CoreXYZ_SVB_HookState.Active and not SVB.Unloaded then
-                    local rName = typeof(self) == "Instance" and self.Name or ""
-                    local args = { ... }
-                    local action = args[1]
-                    local payload = args[2]
-
-                    -- 1. True Manual Silent Aim redirection
-                    if SVB.SilentAim and not SVB_Ctx.isInternalActFire and (rName == "Act" or rName == "ActFast") then
-                        if (action == "slap" or action == "set" or action == "bump" or action == "serve") and type(payload) == "table" and SVB_Engine.computeManualSilentAim then
-                            local aimDir, curlSide, optPt = SVB_Engine.computeManualSilentAim(action, payload.b or payload.o)
-                            if typeof(aimDir) == "Vector3" then
-                                payload.d = aimDir
-                                if curlSide ~= nil and (action == "slap" or action == "serve") then
-                                    payload.cs = curlSide
-                                end
-                                if optPt ~= nil then
-                                    payload.pt = optPt
-                                end
+                if typeof(self) == "Instance" and type(envRoot.__CoreXYZ_SVB_HookState) == "table" and envRoot.__CoreXYZ_SVB_HookState.Active and not SVB.Unloaded then
+                    -- 1. Suppress accidental Robux / GamePass prompts when UnlockAll or Free AutoClaim is active
+                    if self.ClassName == "MarketplaceService" then
+                        if SVB.UnlockAllCosmetics or os.clock() <= (SVB_Ctx.suppressPromptsUntil or 0) then
+                            if method == "PromptProductPurchase" or method == "PromptGamePassPurchase" or method == "PromptPurchase" or method == "PromptBundlePurchase" then
+                                return nil
+                            end
+                        end
+                        if SVB.UnlockAllCosmetics then
+                            if method == "UserOwnsGamePassAsync" or method == "UserOwnsAssetAsync" or method == "PlayerOwnsAsset" then
+                                return true
                             end
                         end
                     end
 
-                    -- 2. Cosmetics Unlock All persistence
-                    if SVB.UnlockAllCosmetics then
-                        if rName == "Store" and (action == "equip" or action == "unequip") and type(payload) == "table" then
-                            local slot = tostring(payload.slot or "")
-                            local id = (action == "unequip") and "" or tostring(payload.id or "")
-                            if slot == "Emote" then
-                                local idx = math.clamp(tonumber(payload.wheelSlot) or tonumber(payload.i) or 1, 1, 8)
-                                cosState.savedEquipped.EmoteWheel = cosState.savedEquipped.EmoteWheel or {}
-                                for ei = 1, 8 do
-                                    if cosState.savedEquipped.EmoteWheel[ei] == nil then
-                                        cosState.savedEquipped.EmoteWheel[ei] = ""
+                    local isFire = (method == "FireServer" or method == "fireServer")
+                    local isInvoke = (method == "InvokeServer" or method == "invokeServer")
+                    if isFire or isInvoke then
+                        local rName = self.Name or ""
+                        -- 2. True Manual Silent Aim redirection
+                        if isFire and SVB.SilentAim and not SVB_Ctx.isInternalActFire and (rName == "Act" or rName == "ActFast") then
+                            local action, payload = ...
+                            if (action == "slap" or action == "set" or action == "bump" or action == "serve") and type(payload) == "table" and SVB_Engine.computeManualSilentAim then
+                                local aimDir, curlSide, optPt = SVB_Engine.computeManualSilentAim(action, payload.b or payload.o)
+                                if typeof(aimDir) == "Vector3" then
+                                    payload.d = aimDir
+                                    if curlSide ~= nil and (action == "slap" or action == "serve") then
+                                        payload.cs = curlSide
+                                    end
+                                    if optPt ~= nil then
+                                        payload.pt = optPt
                                     end
                                 end
-                                cosState.savedEquipped.EmoteWheel[idx] = id
-                                local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
-                                if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
-                            elseif slot ~= "" then
-                                cosState.savedEquipped.Loadout = cosState.savedEquipped.Loadout or {}
-                                cosState.savedEquipped.Loadout[slot] = (id ~= "") and id or nil
-                                local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
-                                curLoadout[slot] = (id ~= "") and id or nil
-                                local encL, okL = safeJsonEncode(curLoadout)
-                                if okL then pcall(function() LocalPlayer:SetAttribute("Loadout", encL) end) end
-                                if slot == "Gloves" then
-                                    pcall(function() LocalPlayer:SetAttribute("Gloves", (id ~= "") and id or nil) end)
+                            end
+                        end
+
+                        -- 3. Unlock All Cosmetics / Styles / Auras / Titles / Moves local equip + block 159-Robux prompts
+                        if SVB.UnlockAllCosmetics then
+                            local rLower = string.lower(rName)
+                            local matchedRemote = false
+                            for _, kw in ipairs(COSMETIC_REMOTE_KEYWORDS) do
+                                if string.find(rLower, kw, 1, true) then
+                                    matchedRemote = true
+                                    break
                                 end
                             end
-                            saveSVBCosmetics()
-                        elseif rName == "Auras" and action == "equip" and type(payload) == "table" and payload.id then
-                            cosState.savedEquipped.Aura = tostring(payload.id)
-                            saveSVBCosmetics()
-                            pcall(function()
-                                LocalPlayer:SetAttribute("Aura", tostring(payload.id))
-                                LocalPlayer:SetAttribute("AuraOn", true)
-                            end)
-                        elseif rName == "Styles" and action == "equip" and type(payload) == "table" and payload.id then
-                            cosState.savedEquipped.Style = tostring(payload.id)
-                            saveSVBCosmetics()
-                            pcall(function()
-                                LocalPlayer:SetAttribute("Style", tostring(payload.id))
-                                LocalPlayer:SetAttribute("StyleOn", true)
-                            end)
-                        elseif rName == "Titles" and action == "wear" then
-                            local tId = type(payload) == "table" and payload.id or payload
-                            if type(tId) == "string" then
-                                cosState.savedEquipped.Title = tId
-                                saveSVBCosmetics()
-                                pcall(function() LocalPlayer:SetAttribute("Title", tId) end)
+                            if matchedRemote then
+                                local args = { ... }
+                                local actionLower = string.lower(tostring(args[1] or ""))
+                                if COSMETIC_ACTIONS[actionLower] then
+                                    local payload = args[2]
+                                    local arg3 = args[3]
+                                    local itemId, slot, wheelIdx = nil, nil, nil
+                                    if type(payload) == "table" then
+                                        itemId = payload.id or payload.Id or payload.item or payload.move or payload.title or payload.style or payload.aura or payload.key or payload.name
+                                        slot = payload.slot or payload.Slot or payload.category or payload.Category or payload.kind or payload.where
+                                        wheelIdx = payload.wheelSlot or payload.i or payload.index
+                                    elseif type(payload) == "string" then
+                                        itemId = payload
+                                        if type(arg3) == "string" then
+                                            slot = arg3
+                                        elseif type(arg3) == "number" then
+                                            wheelIdx = arg3
+                                        end
+                                    end
+                                    local realOwned = isRealServerOwned(rLower, actionLower, itemId, slot)
+                                    applyLocalCosmeticAction(rLower, actionLower, itemId, slot, wheelIdx)
+                                    if not realOwned then
+                                        -- Intercept unowned equip/buy/unlock locally so server never opens "Unlock 159 Robux" prompt
+                                        return isInvoke and true or nil
+                                    end
+                                end
                             end
                         end
                     end
@@ -9314,133 +9648,166 @@ end)()
     end
     SVB_Engine.ensureSVBNamecallHook = ensureSVBNamecallHook
 
-    function SVB_Engine.syncSpoofers()
-        if not LocalPlayer then return end
-        captureRealSVBDefaults(false)
-        if SVB.SpoofStyleEnabled and not SVB.Unloaded then
-            pcall(function()
-                LocalPlayer:SetAttribute("Style", tostring(SVB.SpoofStyleValue or "Default"))
-                LocalPlayer:SetAttribute("StyleOn", true)
-            end)
-        elseif not SVB.UnlockAllCosmetics and cosState.realDefaults then
-            pcall(function()
-                LocalPlayer:SetAttribute("Style", cosState.realDefaults.Style)
-                LocalPlayer:SetAttribute("StyleOn", cosState.realDefaults.StyleOn)
-            end)
-        end
-
-        if SVB.SpoofAuraEnabled and not SVB.Unloaded then
-            pcall(function()
-                LocalPlayer:SetAttribute("Aura", tostring(SVB.SpoofAuraValue or "None"))
-                LocalPlayer:SetAttribute("AuraOn", SVB.SpoofAuraValue ~= "None")
-            end)
-        elseif not SVB.UnlockAllCosmetics and cosState.realDefaults then
-            pcall(function()
-                LocalPlayer:SetAttribute("Aura", cosState.realDefaults.Aura)
-                LocalPlayer:SetAttribute("AuraOn", cosState.realDefaults.AuraOn)
-            end)
-        end
-
-        if SVB.SpoofTitleEnabled and not SVB.Unloaded then
-            pcall(function()
-                LocalPlayer:SetAttribute("Title", tostring(SVB.SpoofTitleValue or "GRANDMASTER"))
-            end)
-        elseif not SVB.UnlockAllCosmetics and cosState.realDefaults then
-            pcall(function()
-                LocalPlayer:SetAttribute("Title", cosState.realDefaults.Title)
-            end)
-        end
-    end
-
     function SVB_Engine.syncUnlockAllCosmetics()
         if not LocalPlayer then return end
-        local sharedFolder = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
         if SVB.UnlockAllCosmetics and not SVB.Unloaded then
             captureRealSVBDefaults(false)
             ensureSVBNamecallHook()
             loadSavedSVBCosmetics()
+            syncClientOwnershipPredicates(true)
 
-            local cosMod = SVB_Engine.safeRequireChild(sharedFolder, "Cosmetics")
-            if cosMod and type(cosMod.Items) == "table" then
-                local allIds = {}
-                for itemId in pairs(cosMod.Items) do
-                    if type(itemId) == "string" then
-                        table.insert(allIds, itemId)
-                    end
-                end
-                local encOwned, okOwned = safeJsonEncode(allIds)
-                if okOwned then pcall(function() LocalPlayer:SetAttribute("Owned", encOwned) end) end
+            local cats = collectCatalogs()
+            if #cats.cosmetics > 0 then
+                setAttrIfChanged("Owned", encodeListForSample(cosState.realDefaults.Owned, cats.cosmetics))
             end
-
-            local stylesMod = SVB_Engine.safeRequireChild(sharedFolder, "Styles")
-            if stylesMod and type(stylesMod.List) == "table" then
-                local styleIds = {}
-                for _, s in ipairs(stylesMod.List) do
-                    if type(s) == "table" and s.Id then table.insert(styleIds, s.Id) end
-                end
-                local encStyles, okStyles = safeJsonEncode(styleIds)
-                if okStyles then
-                    pcall(function()
-                        LocalPlayer:SetAttribute("Styles", encStyles)
-                        LocalPlayer:SetAttribute("StyleOn", true)
-                    end)
-                end
+            if #cats.styles > 0 then
+                setAttrIfChanged("Styles", encodeListForSample(cosState.realDefaults.Styles, cats.styles))
+                setAttrIfChanged("StyleOn", true)
             end
-
-            local aurasMod = SVB_Engine.safeRequireChild(sharedFolder, "Auras")
-            if aurasMod and type(aurasMod.List) == "table" then
+            if #cats.auras > 0 then
                 local auraDict = {}
-                for _, a in ipairs(aurasMod.List) do
-                    if type(a) == "table" and a.Id then auraDict[a.Id] = true end
-                end
+                for _, aid in ipairs(cats.auras) do auraDict[aid] = true end
                 local encAuras, okAuras = safeJsonEncode(auraDict)
                 if okAuras then
-                    pcall(function()
-                        LocalPlayer:SetAttribute("AuraOwned", encAuras)
-                        LocalPlayer:SetAttribute("AuraOn", true)
-                    end)
+                    setAttrIfChanged("AuraOwned", encAuras)
+                    setAttrIfChanged("AuraOn", true)
                 end
             end
 
-            pcall(function() LocalPlayer:SetAttribute("TitlesAll", true) end)
+            -- Unlock Titles (TitlesAll flag + JSON list/dict attributes)
+            setAttrIfChanged("TitlesAll", true)
+            local titleAttrUpdated = false
+            for attrName, origVal in pairs(cosState.realDefaults or {}) do
+                local al = string.lower(tostring(attrName))
+                if string.find(al, "title", 1, true) and al ~= "title" and al ~= "titlesall" and not string.find(al, "color", 1, true) and not string.find(al, "time", 1, true) then
+                    if #cats.titles > 0 then
+                        setAttrIfChanged(attrName, encodeListForSample(origVal, cats.titles))
+                        titleAttrUpdated = true
+                    elseif type(origVal) == "boolean" then
+                        setAttrIfChanged(attrName, true)
+                    end
+                end
+            end
+            if #cats.titles > 0 and not titleAttrUpdated then
+                setAttrIfChanged("Titles", encodeListForSample("[]", cats.titles))
+                setAttrIfChanged("TitlesOwned", encodeListForSample("{}", cats.titles))
+                setAttrIfChanged("OwnedTitles", encodeListForSample("[]", cats.titles))
+            end
 
+            -- Unlock Moves / Techniques / Skills (MovesAll + JSON list/dict attributes)
+            setAttrIfChanged("MovesAll", true)
+            local moveAttrUpdated = false
+            for attrName, origVal in pairs(cosState.realDefaults or {}) do
+                local al = string.lower(tostring(attrName))
+                if (string.find(al, "move", 1, true) or string.find(al, "tech", 1, true) or string.find(al, "skill", 1, true) or string.find(al, "abil", 1, true))
+                    and al ~= "move" and al ~= "equippedmove" and al ~= "selectedmove" and al ~= "activemove" and al ~= "movesall"
+                    and not string.find(al, "cd", 1, true) and not string.find(al, "cooldown", 1, true) and not string.find(al, "time", 1, true)
+                then
+                    if type(origVal) == "boolean" then
+                        setAttrIfChanged(attrName, true)
+                    elseif #cats.moves > 0 and type(origVal) ~= "number" then
+                        setAttrIfChanged(attrName, encodeListForSample(origVal, cats.moves))
+                        moveAttrUpdated = true
+                    end
+                elseif string.find(al, "emote", 1, true) and al ~= "emotewheel" and #cats.emotes > 0 and type(origVal) ~= "number" then
+                    setAttrIfChanged(attrName, encodeListForSample(origVal, cats.emotes))
+                end
+            end
+            if #cats.moves > 0 and not moveAttrUpdated then
+                setAttrIfChanged("Moves", encodeListForSample("[]", cats.moves))
+                setAttrIfChanged("MovesOwned", encodeListForSample("{}", cats.moves))
+                setAttrIfChanged("OwnedMoves", encodeListForSample("[]", cats.moves))
+                setAttrIfChanged("UnlockedMoves", encodeListForSample("[]", cats.moves))
+            end
+
+            -- Unlock client ValueBase folders under LocalPlayer (Data / Moves / Titles / Owned) if present
+            pcall(function()
+                for _, folderName in ipairs({ "Data", "PlayerData", "Inventory", "Unlocked", "Owned", "Moves", "Titles", "Styles", "Auras", "Cosmetics" }) do
+                    local folder = LocalPlayer:FindFirstChild(folderName)
+                    if folder then
+                        for _, desc in ipairs(folder:GetDescendants()) do
+                            if desc:IsA("BoolValue") then
+                                if cosState.realValueObjects[desc] == nil then
+                                    cosState.realValueObjects[desc] = desc.Value
+                                end
+                                if desc.Value ~= true then
+                                    desc.Value = true
+                                end
+                            elseif desc:IsA("StringValue") then
+                                local nl = string.lower(desc.Name)
+                                if cosState.realValueObjects[desc] == nil then
+                                    cosState.realValueObjects[desc] = desc.Value
+                                end
+                                if string.find(nl, "title", 1, true) and #cats.titles > 0 then
+                                    local nv = encodeListForSample(desc.Value, cats.titles)
+                                    if desc.Value ~= nv then desc.Value = nv end
+                                elseif (string.find(nl, "move", 1, true) or string.find(nl, "tech", 1, true)) and #cats.moves > 0 then
+                                    local nv = encodeListForSample(desc.Value, cats.moves)
+                                    if desc.Value ~= nv then desc.Value = nv end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+
+            -- Keep player's selected unlocked Loadout / EmoteWheel / Aura / Style / Title / Move equipped cleanly
             local curLoadout = safeJsonDecode(LocalPlayer:GetAttribute("Loadout")) or {}
             local changedLoadout = false
             for _, slot in ipairs(SLAP_SLOTS) do
                 if type(cosState.savedEquipped.Loadout[slot]) == "string" and cosState.savedEquipped.Loadout[slot] ~= "" then
-                    curLoadout[slot] = cosState.savedEquipped.Loadout[slot]
-                    changedLoadout = true
+                    if curLoadout[slot] ~= cosState.savedEquipped.Loadout[slot] then
+                        curLoadout[slot] = cosState.savedEquipped.Loadout[slot]
+                        changedLoadout = true
+                    end
                 end
             end
             if changedLoadout then
                 local encL, okL = safeJsonEncode(curLoadout)
-                if okL then pcall(function() LocalPlayer:SetAttribute("Loadout", encL) end) end
-                if curLoadout.Gloves then pcall(function() LocalPlayer:SetAttribute("Gloves", curLoadout.Gloves) end) end
+                if okL then setAttrIfChanged("Loadout", encL) end
+                if curLoadout.Gloves then setAttrIfChanged("Gloves", curLoadout.Gloves) end
             end
             if type(cosState.savedEquipped.EmoteWheel) == "table" and #cosState.savedEquipped.EmoteWheel > 0 then
                 local encE, okE = safeJsonEncode(cosState.savedEquipped.EmoteWheel)
-                if okE then pcall(function() LocalPlayer:SetAttribute("EmoteWheel", encE) end) end
+                if okE then setAttrIfChanged("EmoteWheel", encE) end
             end
-            if not SVB.SpoofAuraEnabled and type(cosState.savedEquipped.Aura) == "string" and cosState.savedEquipped.Aura ~= "" then
-                pcall(function()
-                    LocalPlayer:SetAttribute("Aura", cosState.savedEquipped.Aura)
-                    LocalPlayer:SetAttribute("AuraOn", true)
-                end)
+            if type(cosState.savedEquipped.Aura) == "string" and cosState.savedEquipped.Aura ~= "" then
+                setAttrIfChanged("Aura", cosState.savedEquipped.Aura)
+                setAttrIfChanged("AuraOn", true)
             end
-            if not SVB.SpoofStyleEnabled and type(cosState.savedEquipped.Style) == "string" and cosState.savedEquipped.Style ~= "" then
-                pcall(function()
-                    LocalPlayer:SetAttribute("Style", cosState.savedEquipped.Style)
-                    LocalPlayer:SetAttribute("StyleOn", true)
-                end)
+            if type(cosState.savedEquipped.Style) == "string" and cosState.savedEquipped.Style ~= "" then
+                setAttrIfChanged("Style", cosState.savedEquipped.Style)
+                setAttrIfChanged("StyleOn", true)
             end
-            if not SVB.SpoofTitleEnabled and type(cosState.savedEquipped.Title) == "string" and cosState.savedEquipped.Title ~= "" then
-                pcall(function() LocalPlayer:SetAttribute("Title", cosState.savedEquipped.Title) end)
+            if type(cosState.savedEquipped.Title) == "string" and cosState.savedEquipped.Title ~= "" then
+                setAttrIfChanged("Title", cosState.savedEquipped.Title)
+            end
+            if type(cosState.savedEquipped.Move) == "string" and cosState.savedEquipped.Move ~= "" then
+                for _, mAttr in ipairs({ "Move", "EquippedMove", "SelectedMove", "ActiveMove" }) do
+                    if cosState.realDefaults[mAttr] ~= nil or mAttr == "Move" or mAttr == "EquippedMove" then
+                        setAttrIfChanged(mAttr, cosState.savedEquipped.Move)
+                    end
+                end
             end
         elseif cosState.realDefaults ~= nil then
+            syncClientOwnershipPredicates(false)
+            for desc, origVal in pairs(cosState.realValueObjects) do
+                if desc and desc.Parent then
+                    pcall(function() desc.Value = origVal end)
+                end
+            end
+            table.clear(cosState.realValueObjects)
+            local okCur, curAttrs = pcall(function() return LocalPlayer:GetAttributes() end)
+            if okCur and type(curAttrs) == "table" then
+                for k in pairs(curAttrs) do
+                    if cosState.realDefaults[k] == nil and (k == "TitlesAll" or k == "MovesAll" or k == "TitlesOwned" or k == "OwnedTitles" or k == "MovesOwned" or k == "OwnedMoves" or k == "UnlockedMoves" or k == "Titles" or k == "Moves" or k == "Move" or k == "EquippedMove") then
+                        pcall(function() LocalPlayer:SetAttribute(k, nil) end)
+                    end
+                end
+            end
             for attrName, origVal in pairs(cosState.realDefaults) do
                 pcall(function() LocalPlayer:SetAttribute(attrName, origVal) end)
             end
-            SVB_Engine.syncSpoofers()
         end
     end
 
@@ -9449,6 +9816,8 @@ end)()
         emoteAt = 0, rewardsAt = 0, spinAt = 0, coachAt = 0, auraAt = 0,
         upgradeAt = 0, cosmeticsAt = 0, lastHomeScore = nil, lastAwayScore = nil,
         lastWinner = nil, pendingScenario = nil,
+        didFirstPlayTap = false, didFirstLookClear = false, didSocialGift = false,
+        didAdventMatch = false, lastAdventDayClaimed = nil, didCoachLearned = false,
     }
 
     pcall(function()
@@ -9619,7 +9988,7 @@ end)()
             pcall(function() cachedRemotes.Act:FireServer("emote", emoteId) end)
         end
 
-        if SVB.AutoClaimRewards and not inMatch and (now - extraTimers.rewardsAt) >= 2.8 then
+        if SVB.AutoClaimRewards and not inMatch and (now - extraTimers.rewardsAt) >= 3.5 then
             extraTimers.rewardsAt = now
             sweepClaimAllRewards()
         end
@@ -9634,9 +10003,11 @@ end)()
 
         if SVB.AutoCoachMastery and not inMatch and (now - extraTimers.coachAt) >= 4.0 then
             extraTimers.coachAt = now
-            if extraRemotes.Coach then pcall(function() extraRemotes.Coach:FireServer("learned", "all") end) end
+            if extraRemotes.Coach and not extraTimers.didCoachLearned then
+                extraTimers.didCoachLearned = true
+                pcall(function() extraRemotes.Coach:FireServer("learned", "all") end)
+            end
             if extraRemotes.Mastery then
-                pcall(function() extraRemotes.Mastery:FireServer("hello") end)
                 pcall(function() extraRemotes.Mastery:FireServer("claimAll") end)
             end
             if extraRemotes.TechniqueMastery then
@@ -9676,10 +10047,6 @@ end)()
             SVB_Engine.syncUnlockAllCosmetics()
         end
 
-        if SVB.SpoofStyleEnabled or SVB.SpoofAuraEnabled or SVB.SpoofTitleEnabled then
-            SVB_Engine.syncSpoofers()
-        end
-
         if SVB.DisableScreenShake or SVB.DisableHitstopFreeze then
             SVB_Engine.syncClientFxHooks()
         end
@@ -9699,14 +10066,13 @@ end)()
         SVB.DisableScreenShake = false
         SVB.DisableHitstopFreeze = false
         SVB.UnlockAllCosmetics = false
+        SVB.AutoClaimRewards = false
         SVB.CustomBallTrail = false
         SVB.HitEffectEnabled = false
         SVB.HitSoundEnabled = false
         SVB.CourtGridESP = false
         SVB.RallyHUD = false
-        SVB.SpoofStyleEnabled = false
-        SVB.SpoofAuraEnabled = false
-        SVB.SpoofTitleEnabled = false
+        SVB_Ctx.suppressPromptsUntil = 0
 
         pcall(SVB_Engine.syncAllHooks, true)
         SVB.Unloaded = true
@@ -9717,7 +10083,6 @@ end)()
         table.clear(SVB_Ctx.svbConns)
 
         pcall(SVB_Engine.syncUnlockAllCosmetics)
-        pcall(SVB_Engine.syncSpoofers)
         pcall(restorePlayerOverrides)
         pcall(restoreClientFxHooks)
         if SVB_Engine._destroyVisuals then
@@ -9735,11 +10100,11 @@ end)()
     envRoot.__CoreXYZ_SVB_Unload = SVB_Engine.unloadSVB
 end)()
 
--- TAB 2: MAIN (SECTION 1 LEFT: OFFENSE, SECTION 1 RIGHT: DEFENSE, SECTION 2 LEFT: HITBOX)
+-- TAB 2: MAIN (LEFT: OFFENSE | RIGHT: DEFENSE, HITBOX)
 ;(function()
     local offenseSec = UI.createSectionBox(MainTab, "Offense", "Left")
-    local hitboxSec = UI.createSectionBox(MainTab, "Hitbox", "Left")
     local defenseSec = UI.createSectionBox(MainTab, "Defense", "Right")
+    local hitboxSec = UI.createSectionBox(MainTab, "Hitbox", "Right")
 
     -- Offense
     createToggle(offenseSec, "Silent Aim", false, function(val)
@@ -9880,22 +10245,6 @@ end)()
         pcall(SVB_Engine.syncAllHooks)
     end)
 
-    createToggle(aiSec, "Let Out-Balls Drop", true, function(val)
-        SVB.AILetOutBallsDrop = (val == true)
-    end)
-
-    createToggle(aiSec, "Predictive Anti-Block", true, function(val)
-        SVB.AIPredictiveAim = (val == true)
-    end)
-
-    createToggle(aiSec, "AI Speed Boost", true, function(val)
-        SVB.AISpeedBoost = (val == true)
-    end)
-
-    createToggle(aiSec, "Yield On Manual Move", true, function(val)
-        SVB.AIYieldOnManual = (val == true)
-    end)
-
     -- Right 1: Match
     createToggle(matchSec, "Auto Queue", false, function(val)
         SVB.AutoQueue = (val == true)
@@ -9949,6 +10298,9 @@ end)()
     -- Left 2: Game
     createToggle(gameSec, "Auto Claim All Rewards", false, function(val)
         SVB.AutoClaimRewards = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then
+            pcall(SVB_Engine.ensureSVBNamecallHook)
+        end
     end)
 
     createToggle(gameSec, "Auto BoomSpin", false, function(val)
@@ -10012,12 +10364,12 @@ end)()
     end)
 end)()
 
--- TAB 4: VISUALS (LEFT 1: BALL & ARENA, LEFT 2: HIT EFFECTS, LEFT 3: COSMETICS & SPOOFER, RIGHT 1: PLAYER & BOT)
+-- TAB 4: VISUALS (LEFT 1: BALL & ARENA, LEFT 2: HIT EFFECTS, RIGHT 1: PLAYER & BOT, RIGHT 2: COSMETICS)
 ;(function()
     local ballArenaSec = UI.createSectionBox(VisualsTab, "Ball & Arena", "Left")
     local hitFxSec = UI.createSectionBox(VisualsTab, "Hit Effects", "Left")
-    local cosmeticsSec = UI.createSectionBox(VisualsTab, "Cosmetics & Spoofer", "Left")
     local playerBotSec = UI.createSectionBox(VisualsTab, "Player & Bot", "Right")
+    local cosmeticsSec = UI.createSectionBox(VisualsTab, "Cosmetics", "Right")
 
     -- Left 1: Ball & Arena
     createToggle(ballArenaSec, "Ball ESP", false, function(val)
@@ -10172,64 +10524,15 @@ end)()
         if SVB_Engine.syncClientFxHooks then pcall(SVB_Engine.syncClientFxHooks) end
     end)
 
-    -- Left 3: Cosmetics & Client Spoofer
+    -- Right 2: Cosmetics
     createToggle(cosmeticsSec, "Unlock All", false, function(val)
         SVB.UnlockAllCosmetics = (val == true)
+        if val and SVB_Engine.ensureSVBNamecallHook then
+            pcall(SVB_Engine.ensureSVBNamecallHook)
+        end
         if SVB_Engine.syncUnlockAllCosmetics then
             pcall(SVB_Engine.syncUnlockAllCosmetics)
         end
-    end)
-
-    local styleChoices, auraChoices = { "Default" }, { "None" }
-    pcall(function()
-        local sh = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Shared")
-        local sm = SVB_Engine.safeRequireChild(sh, "Styles")
-        if sm and type(sm.List) == "table" then
-            for _, s in ipairs(sm.List) do
-                if type(s) == "table" and s.Id and not table.find(styleChoices, s.Id) then
-                    table.insert(styleChoices, s.Id)
-                end
-            end
-        end
-        local am = SVB_Engine.safeRequireChild(sh, "Auras")
-        if am and type(am.List) == "table" then
-            for _, a in ipairs(am.List) do
-                if type(a) == "table" and a.Id and not table.find(auraChoices, a.Id) then
-                    table.insert(auraChoices, a.Id)
-                end
-            end
-        end
-    end)
-
-    createToggle(cosmeticsSec, "Spoof Style", false, function(val)
-        SVB.SpoofStyleEnabled = (val == true)
-        if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
-    end)
-
-    createDropdown(cosmeticsSec, "Spoof Style Value", styleChoices, styleChoices[1], function(opt)
-        SVB.SpoofStyleValue = opt
-        if SVB.SpoofStyleEnabled and SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
-    end)
-
-    createToggle(cosmeticsSec, "Spoof Aura", false, function(val)
-        SVB.SpoofAuraEnabled = (val == true)
-        if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
-    end)
-
-    createDropdown(cosmeticsSec, "Spoof Aura Value", auraChoices, auraChoices[1], function(opt)
-        SVB.SpoofAuraValue = opt
-        if SVB.SpoofAuraEnabled and SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
-    end)
-
-    createToggle(cosmeticsSec, "Spoof Title", false, function(val)
-        SVB.SpoofTitleEnabled = (val == true)
-        if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
-    end)
-
-    createTextInputRow(cosmeticsSec, "Title Text", "e.g. GRANDMASTER, PRO", "GRANDMASTER", function(txt)
-        local cleaned = trimStr(txt)
-        SVB.SpoofTitleValue = (cleaned ~= "") and cleaned or "GRANDMASTER"
-        if SVB.SpoofTitleEnabled and SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
     end)
 end)()
 
@@ -11712,8 +12015,9 @@ end)()
             if SVB_Engine.syncAllHooks then pcall(SVB_Engine.syncAllHooks) end
             if SVB_Engine.syncClientFxHooks then pcall(SVB_Engine.syncClientFxHooks) end
             if SVB_Engine.syncUnlockAllCosmetics then pcall(SVB_Engine.syncUnlockAllCosmetics) end
-            if SVB_Engine.syncSpoofers then pcall(SVB_Engine.syncSpoofers) end
-            if SVB.SilentAim and SVB_Engine.ensureSVBNamecallHook then pcall(SVB_Engine.ensureSVBNamecallHook) end
+            if (SVB.SilentAim or SVB.UnlockAllCosmetics or SVB.AutoClaimRewards) and SVB_Engine.ensureSVBNamecallHook then
+                pcall(SVB_Engine.ensureSVBNamecallHook)
+            end
             if not SVB.CustomBallTrail and SVB_Engine.cleanupCustomBallTrail then pcall(SVB_Engine.cleanupCustomBallTrail) end
         end
         if State.applySelfChams then State.applySelfChams() end
