@@ -308,6 +308,7 @@ local ConfigState = {
     -- Combat & Hitbox
     Aimbot = false,
     AimbotWallCheck = false,
+    Target360 = false,
     ShowFOV = false,
     FOVRadius = 85,
     Smoothness = 0.9,
@@ -9439,6 +9440,27 @@ function State.resolveMultiHitpartForCharacter(char, partsList, hitMode, camera,
     end
     local list = (type(partsList) == "table" and #partsList > 0) and partsList or { ConfigState.TargetPart or "Head" }
     local mode = tostring(hitMode or "Closest to Crosshair")
+    local allow360 = (ConfigState.Target360 == true)
+    local camCF = camera.CFrame
+    local camLook = camCF.LookVector
+    local camOriginPos = camCF.Position
+
+    local function measurePartFovMetric(part)
+        local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+        if onScreen and ((not screenPos.Z) or screenPos.Z > 0) then
+            local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+            if allow360 or screenDist <= maxFovRadius then
+                return true, screenDist
+            end
+            return false, math.huge
+        elseif allow360 then
+            local toPart = part.Position - camOriginPos
+            local dist3D = toPart.Magnitude
+            local angleRad = (dist3D > 0.001) and math.acos(math.clamp(camLook:Dot(toPart / dist3D), -1, 1)) or 0
+            return true, 5000 + angleRad * 1000
+        end
+        return false, math.huge
+    end
 
     if mode == "Random" then
         local now = os.clock()
@@ -9453,14 +9475,11 @@ function State.resolveMultiHitpartForCharacter(char, partsList, hitMode, camera,
             local part = getTargetPartFromCharacter(char, list[idx])
             if part and part.Parent and not seenParts[part] then
                 seenParts[part] = true
-                local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
-                if onScreen and ((not screenPos.Z) or screenPos.Z > 0) then
-                    local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-                    if screenDist <= maxFovRadius then
-                        local visiblePass, hitWalls = evaluateTargetVisibilityAndWallBang(camOrigin, part, char, useWallCheck, useWallBang, maxWalls)
-                        if visiblePass then
-                            return part, screenDist, hitWalls
-                        end
+                local inFov, fovMetric = measurePartFovMetric(part)
+                if inFov then
+                    local visiblePass, hitWalls = evaluateTargetVisibilityAndWallBang(camOrigin, part, char, useWallCheck, useWallBang, maxWalls)
+                    if visiblePass then
+                        return part, fovMetric, hitWalls
                     end
                 end
             end
@@ -9472,14 +9491,11 @@ function State.resolveMultiHitpartForCharacter(char, partsList, hitMode, camera,
             local part = getTargetPartFromCharacter(char, pName)
             if part and part.Parent and not seenParts[part] then
                 seenParts[part] = true
-                local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
-                if onScreen and ((not screenPos.Z) or screenPos.Z > 0) then
-                    local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-                    if screenDist <= maxFovRadius then
-                        local visiblePass, hitWalls = evaluateTargetVisibilityAndWallBang(camOrigin, part, char, useWallCheck, useWallBang, maxWalls)
-                        if visiblePass then
-                            return part, screenDist, hitWalls
-                        end
+                local inFov, fovMetric = measurePartFovMetric(part)
+                if inFov then
+                    local visiblePass, hitWalls = evaluateTargetVisibilityAndWallBang(camOrigin, part, char, useWallCheck, useWallBang, maxWalls)
+                    if visiblePass then
+                        return part, fovMetric, hitWalls
                     end
                 end
             end
@@ -9494,16 +9510,13 @@ function State.resolveMultiHitpartForCharacter(char, partsList, hitMode, camera,
         local part = getTargetPartFromCharacter(char, pName)
         if part and part.Parent and not seenParts[part] then
             seenParts[part] = true
-            local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
-            if onScreen and ((not screenPos.Z) or screenPos.Z > 0) then
-                local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-                if screenDist <= maxFovRadius and screenDist < bestScreenDist then
-                    local visiblePass, hitWalls = evaluateTargetVisibilityAndWallBang(camOrigin, part, char, useWallCheck, useWallBang, maxWalls)
-                    if visiblePass then
-                        bestPart = part
-                        bestScreenDist = screenDist
-                        bestWalls = hitWalls
-                    end
+            local inFov, fovMetric = measurePartFovMetric(part)
+            if inFov and fovMetric < bestScreenDist then
+                local visiblePass, hitWalls = evaluateTargetVisibilityAndWallBang(camOrigin, part, char, useWallCheck, useWallBang, maxWalls)
+                if visiblePass then
+                    bestPart = part
+                    bestScreenDist = fovMetric
+                    bestWalls = hitWalls
                 end
             end
         end
@@ -17042,6 +17055,12 @@ end)()
         ConfigState.HitpartMode = opt
         State.cachedAimTarget = nil
     end)
+    createToggle(CombatTab, "360° Target", false, function(val)
+        ConfigState.Target360 = val
+        State.cachedAimTarget = nil
+        State.aimCurrentTargetModel = nil
+        State.silentCurrentTargetModel = nil
+    end, { ShowKeybindBadge = true })
     createToggle(CombatTab, "Wall Check", false, function(val)
         ConfigState.AimbotWallCheck = val
     end)
@@ -17676,7 +17695,8 @@ end)()
         local closestModel = nil
         local closestHum = nil
         local closestWalls = nil
-        local shortestDist = tonumber(ConfigState.SilentFOVRadius) or 135
+        local fovLimit = (ConfigState.Target360 == true) and math.huge or (tonumber(ConfigState.SilentFOVRadius) or 135)
+        local shortestDist = fovLimit
         local center = getSilentOrigin(camera)
         local useWallCheck = (ConfigState.AimbotWallCheck == true)
         local useWallBang = (ConfigState.SilentWallBang == true)
@@ -17694,7 +17714,7 @@ end)()
                         or extractRigHealthProxy(char)
                     if isCharacterOrBotAlive(char, humanoid) then
                         local checkPart, dist, hitWalls = State.resolveMultiHitpartForCharacter(
-                            char, hitParts, hitMode, camera, center, shortestDist, useWallCheck, useWallBang, maxWalls, camOrigin
+                            char, hitParts, hitMode, camera, center, fovLimit, useWallCheck, useWallBang, maxWalls, camOrigin
                         )
                         if checkPart and checkPart.Parent and dist <= shortestDist then
                             shortestDist = dist
@@ -17714,7 +17734,7 @@ end)()
                 local humanoid = npcEntry.Humanoid
                 if char and char.Parent and not State.deadModelBlacklist[char] and passesNPCTeamCheck(char) then
                     local checkPart, dist, hitWalls = State.resolveMultiHitpartForCharacter(
-                        char, hitParts, hitMode, camera, center, shortestDist, useWallCheck, useWallBang, maxWalls, camOrigin
+                        char, hitParts, hitMode, camera, center, fovLimit, useWallCheck, useWallBang, maxWalls, camOrigin
                     )
                     if checkPart and checkPart.Parent and dist <= shortestDist then
                         shortestDist = dist
@@ -23560,6 +23580,8 @@ end)()
                 aimbot = "Aimbot",
                 aimbothitparts = "TargetParts",
                 aimbothitpartmode = "HitpartMode",
+                ["360target"] = "Target360",
+                target360 = "Target360",
                 aimbotpingcompensation = "AimbotPingComp",
                 aimbotprediction = "AimbotPrediction",
                 aimbotpredictionamount = "AimbotPredictionAmount",
@@ -24068,7 +24090,7 @@ end)()
 
         -- Disable all universal & game-specific ConfigState runtime flags BEFORE running restores
         local falseKeys = {
-            "Aimbot", "HumanizedAimbot", "AimbotWallCheck", "AimbotPingComp", "AimbotPrediction", "AimbotSwitchDelay",
+            "Aimbot", "HumanizedAimbot", "AimbotWallCheck", "Target360", "AimbotPingComp", "AimbotPrediction", "AimbotSwitchDelay",
             "ShowFOV", "TeamCheck", "UseWhitelist", "TargetNPCs",
             "SilentAim", "SilentPingComp", "SilentPrediction", "SilentSwitchDelay", "SilentWallBang", "SilentShowFOV",
             "HitboxExpander", "AntiAim", "DeviceSpoofer",
@@ -25197,13 +25219,24 @@ do
                     local mode = ConfigState.AimbotMode or "Camera CFrame"
                     if mode == "MouseMoverel" or mode == "MouseMoveAbs" then
                         local vpPos, onScreen = camera:WorldToViewportPoint(targetPos)
-                        if onScreen and vpPos.Z > 0 then
+                        local isFront = (onScreen and vpPos.Z > 0)
+                        if isFront or ConfigState.Target360 then
                             local cursorPos = UserInputService:GetMouseLocation()
-                            local dx = vpPos.X - cursorPos.X
-                            local dy = vpPos.Y - cursorPos.Y
                             local stepScale = (rawSmooth >= 0.98 and not humanized)
                                 and 0.95
                                 or math.clamp(1 - math.exp(-(rawSmooth * 22) * safeDt), 0.06, 0.78)
+                            local dx, dy
+                            if isFront then
+                                dx = vpPos.X - cursorPos.X
+                                dy = vpPos.Y - cursorPos.Y
+                            else
+                                local rel = camera.CFrame:PointToObjectSpace(targetPos)
+                                local turnDir = (rel.X >= 0) and 1 or -1
+                                local turnSpeed = math.clamp(math.abs(rel.X) * 6 + (vpPos.Z <= 0 and 120 or 55), 35, 180)
+                                dx = turnDir * turnSpeed
+                                dy = (rel.Z < 0) and math.clamp(-rel.Y * 2.5, -45, 45) or 0
+                                stepScale = (rawSmooth >= 0.98 and not humanized) and 1 or math.max(stepScale, 0.45)
+                            end
                             local gEnv = (type(getgenv) == "function" and getgenv()) or Env or _G
 
                             if mode == "MouseMoverel" then
@@ -25222,7 +25255,7 @@ do
                             else
                                 local mmAbs = (type(mousemoveabs) == "function" and mousemoveabs)
                                     or (type(gEnv) == "table" and type(gEnv.mousemoveabs) == "function" and gEnv.mousemoveabs)
-                                if mmAbs then
+                                if mmAbs and isFront then
                                     local nextX = math.floor(cursorPos.X + dx * stepScale + 0.5)
                                     local nextY = math.floor(cursorPos.Y + dy * stepScale + 0.5)
                                     pcall(mmAbs, nextX, nextY)
